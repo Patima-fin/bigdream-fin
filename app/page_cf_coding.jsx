@@ -62,6 +62,10 @@
    *    · หมวด 6 "เงินกู้ยืมและดอกเบี้ย" อยู่ใต้ "จัดหาเงิน" ตามที่งบกระแสเงินสดต้องการ
    *    · หมวด 8 "ประมาณการเงินสำรองจ่าย" ไม่อยู่ในชุดนี้ — เป็นถังของ "ประมาณการ" ในหน้า Bank Daily
    *      ไม่ใช่เงินสดที่เคลื่อนจริง ใส่มาแล้วงบจะมีบรรทัดที่ไม่มีเงินจริงค้างตลอดกาล
+   *    · "เงินทดรองจ่าย" (เพิ่ม 2026-12-12) เป็นหมวดของหน้านี้เท่านั้น ไม่อยู่ในผังกลาง ⇒ ไม่มีเลขหน้าชื่อ
+   *      ต่างจาก "เงินสำรองจ่าย": ทดรอง = บริษัทจ่ายเงินให้พนักงานไปก่อนแล้วค่อยเคลียร์ใบเสร็จ ·
+   *      สำรอง = พนักงานออกเงินตัวเองไปก่อนแล้วบริษัทจ่ายคืน
+   *      ⚠️ หมวดที่เพิ่มทีหลังต้องใส่ใน CFC_SEED_ADDS ด้วย ไม่งั้นคนที่มีผังในฐานข้อมูลแล้วไม่เห็น
    *  ★ ฝั่งรับ / ลงทุน / จัดหาเงิน ใส่เท่าที่ต้องใช้จริง (GL ของ PEAK ส่ง RV มาเป็นขารับ)
    *  → ผู้ใช้แก้/เพิ่ม/ลบได้หมดที่ปุ่ม 🗂 จัดการหมวด (หรือส่งออก-แก้ใน Excel-นำเข้ากลับ)
    *    ผังที่บันทึกไว้แล้วชนะชุดนี้เสมอ ⇒ อยากกลับมาใช้ชุดย่อ กด "↺ ใช้ผังตั้งต้นชุดย่อ" ในหน้าต่างนั้น
@@ -75,7 +79,7 @@
     ] },
     { a: 'op', g: 'รายจ่ายจากการดำเนินงาน', items: [
       'เจ้าหนี้การค้า', 'เงินมัดจำ/เงินเบิกล่วงหน้า', 'ค่าใช้จ่ายประจำ',
-      'เงินสำรองจ่าย', 'เงินสดย่อย', 'เงินเดือนและค่าที่ปรึกษา',
+      'เงินสำรองจ่าย', 'เงินทดรองจ่าย', 'เงินสดย่อย', 'เงินเดือนและค่าที่ปรึกษา',
     ] },
     { a: 'inv', g: 'เงินสดรับจากการลงทุน', items: ['ดอกเบี้ยรับ', 'ขายทรัพย์สิน/อุปกรณ์'] },
     { a: 'inv', g: 'ซื้อทรัพย์สินและเงินลงทุน', items: ['ซื้อทรัพย์สิน/อุปกรณ์', 'เงินลงทุน/เงินให้กู้ยืม'] },
@@ -298,6 +302,31 @@
     return out;
   }
   const cfcSeedMaster = () => { const out = []; CFC_MASTER_SEED.forEach(g => g.items.forEach(n => out.push({ name: n, act: g.a, group: g.g }))); return out; };
+
+  /* หมวดที่เพิ่มเข้า seed "ทีหลัง" — ให้โผล่ในผังที่บันทึกไว้ในฐานข้อมูลแล้วด้วย
+     (seed ใช้เฉพาะตอนยังไม่มีผัง ⇒ เพิ่มใน CFC_MASTER_SEED อย่างเดียว คนที่เคยแก้ผังแล้วไม่เห็นอะไรเลย)
+     ★ เติม "ในหน่วยความจำ" ตอนเรนเดอร์ ไม่เขียนฐานข้อมูลเอง — เปิดหน้าเฉย ๆ ไม่มีอะไรถูกบันทึก
+       (บัญชีดูอย่างเดียวเปิดหน้าแล้วก็ไม่พยายามเขียน) · บันทึกผังครั้งถัดไปหมวดนี้ถูกเก็บลงไปเอง
+     ★ บันทึกผังทุกครั้งจะจด master.adds = ชื่อในรายการนี้ว่า "เคยได้รับแล้ว" ⇒ ลบหมวดทิ้งแล้วไม่เด้งกลับ
+     like = ผังมีหมวดที่ชื่อเข้ากับนี้อยู่แล้ว (ตั้งเองไว้ก่อน / เปลี่ยนชื่อแล้ว) ไม่ต้องเติมซ้ำ
+     after = วางต่อจากหมวดนี้ถ้ามี (ไม่มี = ต่อท้ายกลุ่มตามปกติผ่าน cfcInsertCat) */
+  const CFC_SEED_ADDS = [
+    { name: 'เงินทดรองจ่าย', act: 'op', group: 'รายจ่ายจากการดำเนินงาน', like: /ทดรอง/, after: 'เงินสำรองจ่าย' },
+  ];
+  const CFC_SEED_ADD_NAMES = CFC_SEED_ADDS.map(a => a.name);
+  function cfcWithSeedAdds(list, acked) {
+    const out = (list || []).slice();
+    const ack = {}; (Array.isArray(acked) ? acked : []).forEach(n => { ack[n] = 1; });
+    CFC_SEED_ADDS.forEach(a => {
+      if (ack[a.name]) return;
+      if (out.some(m => cfcNorm(m.name) === cfcNorm(a.name) || (a.like && a.like.test(cfcT(m.name))))) return;
+      const row = { name: a.name, act: a.act, group: a.group };
+      const at = a.after ? out.findIndex(m => m.name === a.after && m.act === a.act) : -1;
+      if (at >= 0) out.splice(at + 1, 0, Object.assign(row, { group: out[at].group }));
+      else cfcInsertCat(out, row);
+    });
+    return out;
+  }
 
   /* ── ผังหมวด ⇄ Excel (4 คอลัมน์) — "ไม่มีหมวดมาก่อนเลย" จึงต้องแก้เป็นชุดใน Excel ได้ ── */
   const CFC_CHART_HEAD = ['กิจกรรม', 'ฝั่งเงิน', 'กลุ่มในงบ', 'ชื่อหมวด'];
@@ -1154,7 +1183,8 @@
 
     /* ── ผังหมวด ── */
     const isSeedMaster = !(store.master && Array.isArray(store.master.items) && store.master.items.length);
-    const master = useMemo(() => cfcWithExtraCats(isSeedMaster ? cfcSeedMaster() : store.master.items), [store.master, isSeedMaster]);
+    const master = useMemo(() => cfcWithExtraCats(isSeedMaster ? cfcSeedMaster()
+      : cfcWithSeedAdds(store.master.items, store.master.adds)), [store.master, isSeedMaster]);
     const catAct = useMemo(() => { const o = {}; master.forEach(m => { o[m.name] = m.act; }); return o; }, [master]);
     const catFlow = useMemo(() => { const o = {}; master.forEach(m => { o[m.name] = cfcFlowOf(m); }); return o; }, [master]);
     const rules = useMemo(() => (store.rules && store.rules.map) || {}, [store.rules]);
@@ -1482,7 +1512,8 @@
     /* ── ผังหมวด: บันทึก / แก้ / ลบ ── */
     function persistMaster(items, msg, extra) {
       const at = new Date().toISOString();
-      const next = Object.assign({}, store, { master: { items, at } }, extra || {});
+      // adds = จดว่าผังนี้ "เคยได้รับ" หมวดใน CFC_SEED_ADDS แล้ว ⇒ ลบทิ้งแล้วไม่ถูกเติมกลับ
+      const next = Object.assign({}, store, { master: { items, at, adds: CFC_SEED_ADD_NAMES.slice() } }, extra || {});
       return persist(next).then(r => {
         toast && toast(msg + (r.shared ? ' · แชร์ทั้งทีม' : ' · บันทึกในเครื่อง'), r.shared ? undefined : 'error');
         return r;
@@ -2216,6 +2247,7 @@
   window.CfCodingPage = CfCodingPage;
   Object.assign(window, {
     cfcSummaryAoa, cfcFlowOf, cfcInsertCat, cfcRuleCatCount, cfcWithExtraCats, cfcSeedMaster,
+    cfcWithSeedAdds, CFC_SEED_ADDS,
     cfcStyleSummary, cfcStyleDetail, cfcStyleCheck, cfcBuildEngine, cfcChartAoa, cfcParseChartAoa,
     cfcLoadLocal, cfcAcctKey, cfcDigits, cfcVendorKey, cfcISO, CFC_MASTER_SEED, CFC_DETAIL_HEAD,
     cfcRunCashRows, cfcApplyOldColumns, cfcYmOfMonthLabel, cfcCanonRowLabel,
