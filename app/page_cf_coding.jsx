@@ -703,10 +703,11 @@
      ⚠️ ลำดับใน master = ลำดับแถวของงบที่ส่งออก ⇒ ทุกการเพิ่ม/ย้ายต้องผ่าน cfcInsertCat
      ⚠️ เปลี่ยนชื่อ/ลบ ต้องลากกฎที่เรียนไว้ตามไปด้วยเสมอ ไม่งั้นรายการที่เคยลงหมวดนี้
         กลายเป็น "หมวดผี" — ยอดไม่เข้าบรรทัดไหนในงบ และไม่ถูกนับว่ายังไม่ลงหมวด */
-  function CfcCatManagerModal({ master, rules, onClose, onAdd, onEdit, onDelete, onExportChart, onImportChart, onResetChart }) {
+  function CfcCatManagerModal({ master, rules, onClose, onAdd, onEdit, onDelete, onRenameGroup, onExportChart, onImportChart, onResetChart }) {
     const [mode, setMode] = useState('list');     // list | add | edit
     const [target, setTarget] = useState(null);
     const [del, setDel] = useState(null);         // { row, n, moveTo }
+    const [grpEdit, setGrpEdit] = useState(null); // { k, val } — แก้ชื่อหัวกลุ่ม (กลุ่มในงบ) ทีเดียวทั้งกลุ่ม
     const [q, setQ] = useState('');
     const fileChart = useRef(null);
     const use = useMemo(() => cfcRuleCatCount(rules), [rules]);
@@ -782,11 +783,38 @@
             {shown.map(([k, items]) => {
               const [a, f, g] = k.split('|');
               const meta = CFC_FLOW_META[f] || CFC_FLOW_META.out;
+              const ge = grpEdit && grpEdit.k === k ? grpEdit : null;
+              /* ชื่อใหม่ตรงกับกลุ่มอื่นในกิจกรรม/ฝั่งเงินเดียวกัน = รวมกลุ่ม (บอกก่อนกดบันทึก) */
+              const mergeInto = ge && cfcT(ge.val) && cfcT(ge.val) !== g
+                ? groups.find(([k2]) => { const [a2, f2, g2] = k2.split('|'); return k2 !== k && a2 === a && f2 === f && cfcNorm(g2) === cfcNorm(ge.val); })
+                : null;
+              const saveGrp = () => { if (!ge || !cfcT(ge.val) || cfcT(ge.val) === g) { setGrpEdit(null); return; } onRenameGroup(k, ge.val); setGrpEdit(null); };
               return (
                 <div key={k}>
                   <div style={{ position: 'sticky', top: 0, zIndex: 1, background: meta.bg, color: meta.color,
-                    fontSize: 11.5, fontWeight: 800, padding: '5px 11px', borderBottom: '1px solid ' + C.line }}>
-                    {meta.mark} {meta.label} · {CFC_ACT_SHORT[a] || ''} · {g}
+                    fontSize: 11.5, fontWeight: 800, padding: '5px 11px', borderBottom: '1px solid ' + C.line,
+                    display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {!ge ? (
+                      <>
+                        <span style={{ flex: 1, minWidth: 0 }}>{meta.mark} {meta.label} · {CFC_ACT_SHORT[a] || ''} · {g}</span>
+                        {onRenameGroup && <button className="btn" title="แก้ชื่อกลุ่มนี้ทีเดียวทั้งกลุ่ม (ทุกหมวดในกลุ่มย้ายตาม)"
+                          style={{ padding: '1px 8px', fontSize: 11, fontWeight: 600 }}
+                          onClick={() => setGrpEdit({ k, val: g })}>✏️ แก้ชื่อกลุ่ม</button>}
+                      </>
+                    ) : (
+                      <>
+                        <span style={{ flex: '0 0 auto' }}>{meta.mark} {meta.label} · {CFC_ACT_SHORT[a] || ''} ·</span>
+                        <input autoFocus value={ge.val} onChange={e => setGrpEdit({ k, val: e.target.value })}
+                          onKeyDown={e => { if (e.key === 'Enter') saveGrp(); else if (e.key === 'Escape') { e.stopPropagation(); setGrpEdit(null); } }}
+                          style={{ flex: '1 1 180px', minWidth: 140, fontSize: 12.5, fontWeight: 600, padding: '3px 8px', borderRadius: 7,
+                            border: '1px solid ' + meta.color + '88', color: C.ink, background: '#fff' }} />
+                        <button className="btn btn-primary" style={{ padding: '2px 10px', fontSize: 11.5 }} disabled={!cfcT(ge.val)} onClick={saveGrp}>
+                          {mergeInto ? 'รวมกลุ่ม' : 'บันทึก'}</button>
+                        <button className="btn" style={{ padding: '2px 10px', fontSize: 11.5 }} onClick={() => setGrpEdit(null)}>ยกเลิก</button>
+                        {mergeInto && <div style={{ flexBasis: '100%', fontSize: 11, fontWeight: 600, color: C.warn }}>
+                          มีกลุ่ม “{mergeInto[0].split('|')[2]}” อยู่แล้ว — กดแล้ว {((groups.find(([k2]) => k2 === k) || [])[1] || items).length} หมวดในกลุ่มนี้จะย้ายไปรวมท้ายกลุ่มนั้น</div>}
+                      </>
+                    )}
                   </div>
                   {items.map(m => (
                     <div key={m.name} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 11px', borderBottom: '1px solid ' + C.soft }}>
@@ -1678,6 +1706,32 @@
       }
       persistMaster(items, 'แก้หมวดเป็น "' + row.name + '" แล้ว' + (moved ? ' · ย้ายกฎที่เรียนไว้ ' + moved + ' ข้อ' : ''), extra);
     }
+    /* แก้ชื่อ "กลุ่มในงบ" (หัวกลุ่มในหน้าต่างจัดการหมวด) ทีเดียวทั้งกลุ่ม — เดิมแก้ได้แค่ทีละหมวด
+       ⇒ พิมพ์ชื่อกลุ่มผิดตอนสร้าง แก้คืนไม่ได้เลย (ต้องย้ายหมวดออกทีละตัวจนกลุ่มหายไปเอง)
+       ★ กลุ่ม = act + ฝั่งเงิน + ชื่อ (คีย์เดียวกับ cfcGroupMaster) — ชื่อซ้ำแต่คนละกิจกรรม/ฝั่งเงินไม่แตะ
+       ★ ตรึง flow ของทุกหมวดในกลุ่มไว้ตามเดิม — หมวดที่ไม่มีฟิลด์ flow ถูกเดาฝั่งเงินจากชื่อกลุ่ม
+         (CFC_GRP_IN) เปลี่ยนชื่อกลุ่มเป็น "รายรับ…" เมื่อไหร่ หมวดจ่ายทั้งกลุ่มพลิกเป็นฝั่งรับเงียบ ๆ
+       ★ ชื่อใหม่ตรงกับกลุ่มที่มีอยู่แล้ว (กิจกรรม/ฝั่งเงินเดียวกัน) = รวมเข้ากลุ่มนั้น — ย้ายไปต่อท้ายกลุ่มเป้าหมาย
+         ผ่าน cfcInsertCat ให้หมวดในกลุ่มอยู่ติดกัน (ลำดับใน master = ลำดับแถวในงบ)
+       กฎที่เรียนไว้เก็บ "ชื่อหมวด" ไม่ใช่ชื่อกลุ่ม ⇒ ไม่ต้องกวาดกฎ */
+    function saveGroupRename(key, newName) {
+      const [a, f, g] = key.split('|');
+      const to = cfcT(newName);
+      if (!to || to === g) return;
+      const inGrp = (m) => m.act === a && cfcFlowOf(m) === f && m.group === g;
+      const pin = (m) => Object.assign({}, m, { group: to }, (f === 'in' || f === 'out') ? { flow: f } : {});
+      const merge = master.some(m => !inGrp(m) && m.act === a && cfcFlowOf(m) === f && cfcNorm(m.group) === cfcNorm(to));
+      let items, target = to;
+      if (merge) {
+        target = master.find(m => !inGrp(m) && m.act === a && cfcFlowOf(m) === f && cfcNorm(m.group) === cfcNorm(to)).group;
+        items = master.filter(m => !inGrp(m));
+        master.filter(inGrp).forEach(m => cfcInsertCat(items, Object.assign(pin(m), { group: target })));
+      } else {
+        items = master.map(m => (inGrp(m) ? pin(m) : m));
+      }
+      const n = master.filter(inGrp).length;
+      persistMaster(items, (merge ? 'รวมกลุ่ม "' + g + '" เข้ากับ "' : 'แก้ชื่อกลุ่มเป็น "') + target + '" แล้ว (' + n + ' หมวด)');
+    }
     function saveCatDelete(name, moveTo) {
       const items = master.filter(m => m.name !== name);
       const r = remapRuleCat(name, moveTo || '');
@@ -2328,7 +2382,7 @@
         </div>
 
         {catMgr && <CfcCatManagerModal master={master} rules={rules} onClose={() => setCatMgr(false)}
-          onAdd={saveNewCat} onEdit={saveCatEdit} onDelete={saveCatDelete}
+          onAdd={saveNewCat} onEdit={saveCatEdit} onDelete={saveCatDelete} onRenameGroup={saveGroupRename}
           onExportChart={exportChart} onImportChart={importChart} onResetChart={resetChart} />}
         {bulk && <CfcPayeeBulkModal groups={payeeGroups} master={master}
           onClose={() => setBulk(false)} onApply={applyPayeeBulk} />}
