@@ -1832,8 +1832,20 @@ function edRenderBanks(){
 // explorer state now in edState()
 /* เพดานแถวที่ render ในตาราง (Export ได้ทั้งหมดเสมอ) — 2,000 แถวยัง render ไหวสบาย */
 const ED_EXP_CAP = 2000;
-function edExpSet(k,v){ edState().explorer[k]=v; edRenderExplorer(); }
-function edExpSort(c){ const e=edState().explorer; if(e.sort===c) e.desc=!e.desc; else { e.sort=c; e.desc=true; } edRenderExplorer(); }
+/* ★ 2026-12-12 (ชุดเดียวกับ BIO): ค้นหา/กรอง/เรียง = วาดใหม่เฉพาะส่วนตาราง (edRenderExplorerBody) ไม่แตะแถบเครื่องมือ
+   เดิมวาดทั้งการ์ดใหม่ทุกตัวอักษร → ช่องค้นหาถูกสร้างใหม่ หลุดโฟกัส พิมพ์ได้ทีละตัว
+   ช่องค้นหาหน่วง 150ms (พิมพ์รัว ๆ ไม่ต้องวาดตาราง 2,000 แถวทุกตัวอักษร) */
+let edExpQTimer = null;
+function edExpSet(k,v){
+  edState().explorer[k]=v;
+  if(k==='q'){
+    clearTimeout(edExpQTimer);
+    edExpQTimer = setTimeout(edRenderExplorerBody, 150);
+    return;
+  }
+  edRenderExplorerBody();
+}
+function edExpSort(c){ const e=edState().explorer; if(e.sort===c) e.desc=!e.desc; else { e.sort=c; e.desc=true; } edRenderExplorerBody(); }
 
 /* ตัวกรองของ Transaction Explorer — ใช้ร่วมกันทั้งตารางบนจอและปุ่ม Export (สิ่งที่เห็น = สิ่งที่ส่งออก) */
 function edExplorerFilter(d){
@@ -1852,26 +1864,22 @@ function edExplorerFilter(d){
   return txs;
 }
 function edRenderExplorer(){
+  clearTimeout(edExpQTimer);
   const d = edState();
   const e = d.explorer;
 
-  let txs = edExplorerFilter(d);   // ★ ตัวกรองชุดเดียวกับปุ่ม Export
-
-  txs.sort((a,b)=>{
-    let av=a[e.sort], bv=b[e.sort];
-    if(e.sort==="date"){ av=a.date.getTime(); bv=b.date.getTime(); }
-    if(av < bv) return e.desc?1:-1;
-    if(av > bv) return e.desc?-1:1;
-    return 0;
-  });
-
   const acctOpts = Object.entries(d.data.accounts).map(([k,v])=>`<option value="${esc(k)}" ${e.acct===k?'selected':''}>${esc(v.bank)} ${esc(v.no)}</option>`).join("");
-  const sortIcon = c => e.sort===c ? (e.desc?" ↓":" ↑") : "";
 
-  edContentEl().innerHTML = `
+  // วาดทั้งการ์ดใหม่ (เช่น ข้อมูล sync เข้ามา) ขณะกำลังพิมพ์ค้นหา → คืนโฟกัส + ตำแหน่งเคอร์เซอร์ให้
+  const host = edContentEl();
+  const prevQ = host && host.querySelector("[data-ed-exp-q]");
+  const keepFocus = !!prevQ && document.activeElement === prevQ;
+  const selS = keepFocus ? prevQ.selectionStart : null, selE = keepFocus ? prevQ.selectionEnd : null;
+
+  host.innerHTML = `
     <div class="card">
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-        <input type="text" placeholder="ค้นหา หมายเหตุ / เลขที่ / หมวด" value="${esc(e.q)}" oninput="CfpEd.edExpSet('q',this.value)"
+        <input type="text" data-ed-exp-q="1" placeholder="ค้นหา หมายเหตุ / เลขที่ / หมวด" value="${esc(e.q)}" oninput="CfpEd.edExpSet('q',this.value)"
           style="flex:1;min-width:200px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;font-size:13px">
         <select onchange="CfpEd.edExpSet('acct',this.value)" style="padding:7px 10px;border:1px solid var(--line);border-radius:7px;font-size:13px"><option value="all">ทุกบัญชี</option>${acctOpts}</select>
         <select onchange="CfpEd.edExpSet('act',this.value)" style="padding:7px 10px;border:1px solid var(--line);border-radius:7px;font-size:13px">
@@ -1890,32 +1898,61 @@ function edRenderExplorer(){
         <button class="btn ghost btn sm" onclick="CfpEd.edExportTxs('xlsx')">Export Excel</button>
         <button class="btn ghost btn sm" onclick="CfpEd.edExportTxs('csv')">Export CSV</button>
       </div>
-      <div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">${txs.length.toLocaleString()} รายการ · รับรวม <span style="color:var(--ok);font-weight:700">${edFmt(txs.reduce((s,t)=>s+t.in,0))}</span> · จ่ายรวม <span style="color:var(--bad);font-weight:700">${edFmt(txs.reduce((s,t)=>s+t.out,0))}</span></div>
-      <div class="table-wrap" style="${edTallStyle(d)}"><table>
-        <thead><tr>
-          <th onclick="CfpEd.edExpSort('date')" style="cursor:pointer">วันที่${sortIcon("date")}</th>
-          ${d.data.hasMne===false?"":"<th>รหัส</th>"}<th>เลขที่</th>
-          <th onclick="CfpEd.edExpSort('bank')" style="cursor:pointer">บัญชี${sortIcon("bank")}</th>
-          <th>หมวด</th>
-          <th onclick="CfpEd.edExpSort('in')" style="text-align:right;cursor:pointer;color:var(--ok)">รับ${sortIcon("in")}</th>
-          <th onclick="CfpEd.edExpSort('out')" style="text-align:right;cursor:pointer;color:var(--bad)">จ่าย${sortIcon("out")}</th>
-          <th style="text-align:right">คงเหลือ</th>
-          <th>หมายเหตุ</th>
-        </tr></thead>
-        <tbody>${txs.slice(0,ED_EXP_CAP).map(t=>`<tr>
-          <td>${t.dateISO}</td>
-          ${d.data.hasMne===false?"":`<td style="font-size:11px">${esc(t.mne)}</td>`}
-          <td><code style="font-size:11px">${esc(t.ref)}</code></td>
-          <td style="font-size:12px"><b>${esc(t.bank)}</b> ${esc(edNoShort(t.accountNo))}</td>
-          <td style="font-size:12px">${esc(t.category)}</td>
-          <td style="text-align:right;color:var(--ok)">${t.in>0?edFmt(t.in):"—"}</td>
-          <td style="text-align:right;color:var(--bad)">${t.out>0?edFmt(t.out):"—"}</td>
-          <td style="text-align:right;font-size:12px;color:var(--ink-3)">${edFmt(t.balance)}</td>
-          <td style="font-size:12px;color:var(--ink-2);max-width:300px;white-space:normal">${esc(t.note)}</td>
-        </tr>`).join("")}</tbody>
-      </table></div>
-      ${txs.length>ED_EXP_CAP?`<div style="font-size:12px;color:var(--ink-3);margin-top:8px">แสดง ${ED_EXP_CAP.toLocaleString()} แถวแรก จาก ${txs.length.toLocaleString()} — Export เพื่อดูทั้งหมด</div>`:""}
+      <div data-ed-exp-body="1"></div>
     </div>
+  `;
+  edRenderExplorerBody();
+  if(keepFocus){
+    const q = host.querySelector("[data-ed-exp-q]");
+    if(q){ q.focus(); try { q.setSelectionRange(selS, selE); } catch(err) {} }
+  }
+}
+/* ส่วนตาราง (ตัวเลขสรุป + ตาราง + หมายเหตุเพดานแถว) — ค้นหา/กรอง/เรียง วาดใหม่เฉพาะส่วนนี้ ช่องค้นหาไม่หลุดโฟกัส */
+function edRenderExplorerBody(){
+  const host = edContentEl();
+  const box = host && host.querySelector("[data-ed-exp-body]");
+  if(!box) return;   // สลับแท็บไปแล้วระหว่างรอหน่วงเวลา
+  const d = edState();
+  const e = d.explorer;
+
+  let txs = edExplorerFilter(d);   // ★ ตัวกรองชุดเดียวกับปุ่ม Export
+
+  txs.sort((a,b)=>{
+    let av=a[e.sort], bv=b[e.sort];
+    if(e.sort==="date"){ av=a.date.getTime(); bv=b.date.getTime(); }
+    if(av < bv) return e.desc?1:-1;
+    if(av > bv) return e.desc?-1:1;
+    return 0;
+  });
+
+  const sortIcon = c => e.sort===c ? (e.desc?" ↓":" ↑") : "";
+
+  box.innerHTML = `
+  <div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">${txs.length.toLocaleString()} รายการ · รับรวม <span style="color:var(--ok);font-weight:700">${edFmt(txs.reduce((s,t)=>s+t.in,0))}</span> · จ่ายรวม <span style="color:var(--bad);font-weight:700">${edFmt(txs.reduce((s,t)=>s+t.out,0))}</span></div>
+  <div class="table-wrap" style="${edTallStyle(d)}"><table>
+    <thead><tr>
+      <th onclick="CfpEd.edExpSort('date')" style="cursor:pointer">วันที่${sortIcon("date")}</th>
+      ${d.data.hasMne===false?"":"<th>รหัส</th>"}<th>เลขที่</th>
+      <th onclick="CfpEd.edExpSort('bank')" style="cursor:pointer">บัญชี${sortIcon("bank")}</th>
+      <th>หมวด</th>
+      <th onclick="CfpEd.edExpSort('in')" style="text-align:right;cursor:pointer;color:var(--ok)">รับ${sortIcon("in")}</th>
+      <th onclick="CfpEd.edExpSort('out')" style="text-align:right;cursor:pointer;color:var(--bad)">จ่าย${sortIcon("out")}</th>
+      <th style="text-align:right">คงเหลือ</th>
+      <th>หมายเหตุ</th>
+    </tr></thead>
+    <tbody>${txs.slice(0,ED_EXP_CAP).map(t=>`<tr>
+      <td>${t.dateISO}</td>
+      ${d.data.hasMne===false?"":`<td style="font-size:11px">${esc(t.mne)}</td>`}
+      <td><code style="font-size:11px">${esc(t.ref)}</code></td>
+      <td style="font-size:12px"><b>${esc(t.bank)}</b> ${esc(edNoShort(t.accountNo))}</td>
+      <td style="font-size:12px">${esc(t.category)}</td>
+      <td style="text-align:right;color:var(--ok)">${t.in>0?edFmt(t.in):"—"}</td>
+      <td style="text-align:right;color:var(--bad)">${t.out>0?edFmt(t.out):"—"}</td>
+      <td style="text-align:right;font-size:12px;color:var(--ink-3)">${edFmt(t.balance)}</td>
+      <td style="font-size:12px;color:var(--ink-2);max-width:300px;white-space:normal">${esc(t.note)}</td>
+    </tr>`).join("")}</tbody>
+  </table></div>
+  ${txs.length>ED_EXP_CAP?`<div style="font-size:12px;color:var(--ink-3);margin-top:8px">แสดง ${ED_EXP_CAP.toLocaleString()} แถวแรก จาก ${txs.length.toLocaleString()} — Export เพื่อดูทั้งหมด</div>`:""}
   `;
 }
 /* ===================== ส่งออก Excel แบบจัดรูปแบบ (Executive Dashboard) =====================
