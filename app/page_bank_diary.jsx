@@ -133,6 +133,45 @@ const BD_PERIODS = [
   { key: 'all',           label: 'ทั้งหมด' },
 ];
 
+/* ── ช่วงวันที่กำหนดเอง (ปุ่ม "📅 กำหนดเอง", 2026-12-15 · ยกจาก BIO b49d076 = Water POG 84e9015) ──
+   ผู้ใช้เลือกวันเริ่ม–วันสิ้นสุดเอง · จำช่วงล่าสุดไว้ในเครื่อง (localStorage) กดปุ่มอีกครั้งได้ช่วงเดิม
+   • วันเริ่ม ≤ วันนี้ = นับตั้งแต่ตอนนี้ (เหมือนปุ่มอื่น) — รายการก่อนวันนี้สะท้อนในยอดเงินจริงแล้ว
+   • วันเริ่มในอนาคต = ยอดรับ/จ่ายนับเฉพาะรายการในช่วง ส่วนรายการก่อนวันเริ่มรวมเข้า "ยอดยกมา"
+     → ยอดคงเหลือปลายช่วงเท่ากับดู "ถึงวันสิ้นสุด" เสมอ (ไม่มีเงินหายระหว่างทาง)
+   • เตือน "เงินไม่พอ" ยังนับตั้งแต่วันนี้ถึงวันสิ้นสุด — เงินติดลบก่อนวันเริ่มก็คือไม่พอจริง
+   ⚠️ คีย์ต้องขึ้นต้น bdh- — BIO อยู่โดเมนเดียวกัน (patima-fin.github.io) ใช้ localStorage ชุดเดียวกัน */
+const BD_TH_MONTH_S = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
+function bdThaiShort(iso) {
+  const p = String(iso || '').split('-'); if (p.length < 3) return '—';
+  return Number(p[2]) + ' ' + BD_TH_MONTH_S[Number(p[1]) - 1];
+}
+const BD_RANGE_LS = 'bdh-bd-range-v1';
+function bdLoadRange(today) {
+  const d = new Date(today + 'T00:00:00');
+  const def = { from: today, to: bdISO(new Date(d.getFullYear(), d.getMonth() + 1, 0)) };   // ค่าเริ่ม = วันนี้–สิ้นเดือน
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(BD_RANGE_LS) || 'null'); } catch (_) { v = null; }
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v.to || '') || v.to < today) return def;           // ช่วงเก่าที่ผ่านไปแล้ว → เริ่มใหม่
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(v.from || '') && v.from > today ? v.from : today;
+  return { from, to: v.to < from ? from : v.to };
+}
+function bdSaveRange(r) {
+  try { localStorage.setItem(BD_RANGE_LS, JSON.stringify({ from: r.from || '', to: r.to || '' })); } catch (_) {}
+}
+/* รายการอยู่ในช่วงที่ดูไหม — start ว่าง = ไม่มีขอบล่าง (นับตั้งแต่ตอนนี้) */
+function bdInPeriod(date, start, end) {
+  const d = date || '';
+  return d <= end && (!start || d >= start);
+}
+/* ชื่อช่วงกำหนดเอง เช่น "16 ธ.ค. – 31 ธ.ค. 69" · "วันนี้ – 15 ม.ค. 70" (ใส่ปีเฉพาะท้าย เว้นแต่ข้ามปี) */
+function bdRangeLabel(start, end) {
+  const yy = (iso) => String(Number(iso.slice(0, 4)) + 543).slice(-2);
+  if (!end || end >= '9999') return start ? 'ตั้งแต่ ' + bdThaiShort(start) + ' ' + yy(start) : 'ทั้งหมด';
+  if (start && start === end) return bdThaiShort(end) + ' ' + yy(end);                   // วันเดียว
+  const s = start ? bdThaiShort(start) + (start.slice(0, 4) !== end.slice(0, 4) ? ' ' + yy(start) : '') : 'วันนี้';
+  return s + ' – ' + bdThaiShort(end) + ' ' + yy(end);
+}
+
 /* หมวด Cash Flow (cf_category / forecast.CATEGORY) = ผังกลาง 8 หมวดใน shared_bits.jsx */
 const BD_CF_CATEGORIES = CF_CATS.map(c => ({ code: String(c.code), label: c.name }));
 function bdCatLabel(code) { return cfCatLabel(code); }
@@ -366,7 +405,7 @@ function bdBuildAccountView(acct, matchedChecks, matchedForecasts, matchedTransf
 }
 
 /* ── Add/Edit Transfer Modal (พร้อมจำลอง what-if เงินพอไหม + เลือกช่วงในตัว) ── */
-function AddTransferModal({ bankAccounts, onSave, onClose, initialTo, initialFrom, initial, onDelete, canDelete, acctData, initialPeriod }) {
+function AddTransferModal({ bankAccounts, onSave, onClose, initialTo, initialFrom, initial, onDelete, canDelete, acctData, initialPeriod, customEnd, customLabel }) {
   const today = new Date().toISOString().slice(0, 10);
   const isEdit = !!(initial && initial.ref);
   const [form, setForm] = React.useState({
@@ -378,12 +417,14 @@ function AddTransferModal({ bankAccounts, onSave, onClose, initialTo, initialFro
     note:   (initial && initial.note) || '',
   });
   const [err, setErr] = React.useState('');
-  const [simPeriod, setSimPeriod] = React.useState(initialPeriod || 'thisMonth');
+  // ช่วงกำหนดเองจากหน้าหลัก → ใช้วันสิ้นสุดเดียวกัน (ภาระจ่ายนับตั้งแต่วันนี้เสมอ เงินต้องพอทั้งทาง)
+  const [simPeriod, setSimPeriod] = React.useState(initialPeriod === 'custom' && !customEnd ? 'thisMonth' : (initialPeriod || 'thisMonth'));
 
   // คำนวณภาระจ่ายของบัญชีตาม "ช่วงเวลาที่เลือกใน modal" — ปรับได้สดโดยไม่ต้องปิด
   const data      = acctData || {};
-  const simEnd    = bdPeriodEnd(today, simPeriod);
-  const simLabel  = (BD_PERIODS.find(p => p.key === simPeriod) || {}).label || '';
+  const simEnd    = simPeriod === 'custom' ? (customEnd || '9999-12-31') : bdPeriodEnd(today, simPeriod);
+  const simLabel  = simPeriod === 'custom' ? (customLabel || 'กำหนดเอง')
+                  : (BD_PERIODS.find(p => p.key === simPeriod) || {}).label || '';
   const editRef = isEdit ? initial.ref : null;
   const periodOutOf = (accountNo) => {
     const a = data[accountNo];
@@ -481,7 +522,7 @@ function AddTransferModal({ bankAccounts, onSave, onClose, initialTo, initialFro
               </div>
               {/* เลือกช่วงเวลาในตัว modal — ปรับดูพอ/ไม่พอแต่ละช่วงได้สด */}
               <div style={{ display:'flex', flexWrap:'wrap', gap:5, padding:'7px 12px', borderBottom:'1px solid #eef0f6' }}>
-                {BD_PERIODS.map(p => (
+                {BD_PERIODS.concat(customEnd ? [{ key: 'custom', label: '📅 ' + (customLabel || 'กำหนดเอง') }] : []).map(p => (
                   <button key={p.key} type="button" onClick={() => setSimPeriod(p.key)}
                     style={{ padding:'3px 9px', borderRadius:14, fontSize:10, fontWeight:600, cursor:'pointer', fontFamily:'inherit',
                              border:'1px solid ' + (simPeriod===p.key ? '#805ad5' : '#e2e8f0'),
@@ -1049,7 +1090,7 @@ function BDOverdueChecksModal({ acctLabel, checks, canEdit, onSetStatus, onClose
   );
 }
 
-function BankAccountCard({ view, today, periodEnd, periodLabel, onQuickTransfer, onItemEdit, onCheckStatus, canEdit }) {
+function BankAccountCard({ view, today, periodStart, periodEnd, periodLabel, onQuickTransfer, onItemEdit, onCheckStatus, canEdit }) {
   const [expanded, setExpanded] = React.useState(true);
   const [showAll, setShowAll]   = React.useState(false);
   const [showOverdue, setShowOverdue] = React.useState(false);
@@ -1109,16 +1150,20 @@ function BankAccountCard({ view, today, periodEnd, periodLabel, onQuickTransfer,
     }
   };
 
-  const visibleGroups = showAll ? dayGroups : dayGroups.filter(g => g.date <= periodEnd);
+  // ช่วงกำหนดเองที่เริ่มในอนาคต: ซ่อนวันก่อนวันเริ่ม แต่ยอดของวันพวกนั้นรวมเป็น "ยอดยกมา" (ยอดสะสมของวันก่อนวันเริ่ม)
+  const startCut      = !showAll && periodStart ? periodStart : '';
+  const visibleGroups = showAll ? dayGroups : dayGroups.filter(g => bdInPeriod(g.date, startCut, periodEnd));
   const hiddenCount   = dayGroups.length - visibleGroups.length;
+  const preGroups     = startCut ? dayGroups.filter(g => g.date < startCut) : [];
+  const openBal       = preGroups.length ? preGroups[preGroups.length - 1].running : base;
 
   // สรุปยอดตาม "ช่วงที่กำลังดู" (ไม่ใช่ทั้งหมด) — ถ้ากดดูทั้งหมดก็สรุปทั้งหมด
   const visItems = visibleGroups.reduce((a, g) => a.concat(g.items), []);
   const visCount = visItems.length;
   const visIn    = visItems.filter(i => i.signed > 0).reduce((s, i) => s + i.signed, 0);
   const visOut   = visItems.filter(i => i.signed < 0).reduce((s, i) => s - i.signed, 0);
-  // ยอดเงินคงเหลือสุทธิ "ตามรายการที่เปิดดู" = ยอดใช้ได้จริง + รับ − จ่าย ในช่วงที่กำลังแสดง
-  const netEnding = base + visIn - visOut;
+  // ยอดเงินคงเหลือสุทธิ "ตามรายการที่เปิดดู" = ยอดยกมา (ปกติ = ยอดใช้ได้จริง) + รับ − จ่าย ในช่วงที่กำลังแสดง
+  const netEnding = openBal + visIn - visOut;
 
   // เงินขาดในช่วงที่ดู: ยอดคงเหลือสะสม "ต่ำสุด" ภายในช่วง periodEnd ติดลบไหม (ไม่ใช่แค่ 7 วัน)
   const periodGroups = dayGroups.filter(g => g.date <= periodEnd);
@@ -1218,6 +1263,15 @@ function BankAccountCard({ view, today, periodEnd, periodLabel, onQuickTransfer,
               <span style={{ color:'#c53030' }}>จ่าย −{fmtMoney(visOut)}</span>
             </span>
           </div>
+
+          {/* ยอดยกมา — มีเฉพาะช่วงกำหนดเองที่เริ่มในอนาคตและมีรายการก่อนวันเริ่ม */}
+          {preGroups.length > 0 && (
+            <div title={'เงินคงเหลือใช้ได้ ' + fmtMoney(base) + ' + รับ − จ่ายก่อนวันเริ่มช่วง ' + preGroups.reduce((n, g) => n + g.items.length, 0) + ' รายการ'}
+              style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'6px 14px', fontSize:12, color:'#475569', background:'#f8fafc', borderBottom:'1px solid #f0f4f8' }}>
+              <span>ยอดยกมา ณ {bdThaiShort(startCut)} <span style={{ color:'#94a3b8' }}>(รวมรายการก่อนหน้า {preGroups.length} วัน)</span></span>
+              <b style={{ color: openBal < 0 ? '#e53e3e' : '#22703c', fontVariantNumeric:'tabular-nums' }}>{fmtMoney(openBal)}</b>
+            </div>
+          )}
 
           {/* Day groups (default = ตามช่วงเวลาที่เลือก) */}
           {dayGroups.length === 0 ? (
@@ -1444,15 +1498,19 @@ function BDForecastGroupRow({ group, canEdit, onEdit }) {
   );
 }
 
-function BDForecastPanel({ forecasts, periodEnd, periodLabel, today, totalRealBalance, onAdd, onEdit, canEdit, paidApSet }) {
+function BDForecastPanel({ forecasts, periodStart, periodEnd, periodLabel, today, totalRealBalance, onAdd, onEdit, canEdit, paidApSet }) {
   const [collapsed, setCollapsed] = React.useState(true);   // ย่อไว้ก่อน — กดหัวการ์ดเพื่อกาง
+  // ตัด AP ที่จ่ายจริงผ่าน PV แล้ว (refDoc ∈ paidApSet) — เหมือนการ์ดบัญชี ไม่ให้แผนเก่าค้าง
+  const notPaid = (f) => !(paidApSet && f.refDoc && paidApSet.has(String(f.refDoc).trim()));
   const rows = React.useMemo(
-    // ตัด AP ที่จ่ายจริงผ่าน PV แล้ว (refDoc ∈ paidApSet) — เหมือนการ์ดบัญชี ไม่ให้แผนเก่าค้าง
-    () => forecasts.filter(f => f.date && f.date >= today && f.date <= periodEnd
-                            && !(paidApSet && f.refDoc && paidApSet.has(String(f.refDoc).trim())))
+    () => forecasts.filter(f => f.date && f.date >= (periodStart || today) && f.date <= periodEnd && notPaid(f))
                    .sort((a, b) => a.date < b.date ? -1 : 1),
-    [forecasts, periodEnd, today, paidApSet]
+    [forecasts, periodStart, periodEnd, today, paidApSet]
   );
+  // ช่วงกำหนดเองที่เริ่มในอนาคต: ประมาณการตั้งแต่วันนี้ถึงก่อนวันเริ่ม — ไม่โชว์ในรายการ แต่นับในเงินสดสิ้นช่วง
+  const preNet = React.useMemo(() => !periodStart ? 0 : forecasts
+    .filter(f => f.date && f.date >= today && f.date < periodStart && notPaid(f))
+    .reduce((s, f) => s + f.amount, 0), [forecasts, periodStart, today, paidApSet]);
   // จัดกลุ่ม "ชื่อเดียวกัน + วันเดียวกัน" (ตัด " (เลขที่ AP)" ท้าย desc) เพื่อย่อรายการยาวๆ
   const groupedRows = React.useMemo(() => {
     const order = [], map = {};
@@ -1467,7 +1525,7 @@ function BDForecastPanel({ forecasts, periodEnd, periodLabel, today, totalRealBa
   const inflow  = rows.filter(r => r.amount > 0).reduce((s, r) => s + r.amount, 0);
   const outflow = rows.filter(r => r.amount < 0).reduce((s, r) => s - r.amount, 0);
   const net     = inflow - outflow;
-  const projected = totalRealBalance + net;
+  const projected = totalRealBalance + preNet + net;
 
   return (
     <div className="card" style={{ padding:0, overflow:'hidden', marginBottom:20 }}>
@@ -1501,6 +1559,7 @@ function BDForecastPanel({ forecasts, periodEnd, periodLabel, today, totalRealBa
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(150px, 1fr))', gap:1, background:'#eef0f6' }}>
         {[
           { l:'เงินจริงตอนนี้', v:totalRealBalance, c:'#22703c' },
+          ...(periodStart ? [{ l:'สุทธิก่อน ' + bdThaiShort(periodStart), v:preNet, c: preNet < 0 ? '#c53030' : '#276749' }] : []),
           { l:'คาดรับ (ช่วงนี้)', v:inflow, c:'#276749' },
           { l:'คาดจ่าย (ช่วงนี้)', v:-outflow, c:'#c53030' },
           { l:'เงินสดคาดการณ์สิ้นช่วง', v:projected, c: projected < 0 ? '#dc2626' : '#22703c', bold:true },
@@ -1542,7 +1601,7 @@ function BDForecastPanel({ forecasts, periodEnd, periodLabel, today, totalRealBa
 }
 
 /* ── AP Panel — เจ้าหนี้คงค้างให้เลือกจ่าย (เดี่ยว/หลายรายการ → สร้างประมาณการ) ── */
-function BDApPanel({ apList, plannedRefs, plannedDateByRef, bankAccounts, defaultBank, today, periodEnd, periodLabel, onPlan, onBulkApply, onBulkReschedule, onBulkUnplan, onEditPlanned, onSetCategory, canEdit }) {
+function BDApPanel({ apList, plannedRefs, plannedDateByRef, bankAccounts, defaultBank, today, periodStart, periodEnd, periodLabel, onPlan, onBulkApply, onBulkReschedule, onBulkUnplan, onEditPlanned, onSetCategory, canEdit }) {
   const [collapsed, setCollapsed] = React.useState(true);        // ย่อไว้ก่อน — กดหัวการ์ดเพื่อกาง
   const [query, setQuery]     = React.useState('');
   const [showAll, setShowAll] = React.useState(false);
@@ -1625,7 +1684,7 @@ function BDApPanel({ apList, plannedRefs, plannedDateByRef, bankAccounts, defaul
   const totalAmt   = rows.reduce((s, a) => s + a.amount, 0);
   const overdue    = rows.filter(a => a.due && a.due < today);
   const overdueAmt = overdue.reduce((s, a) => s + a.amount, 0);
-  const inPeriodAmt = rows.filter(a => a.due && a.due >= today && a.due <= periodEnd).reduce((s, a) => s + a.amount, 0);
+  const inPeriodAmt = rows.filter(a => a.due && a.due >= (periodStart || today) && a.due <= periodEnd).reduce((s, a) => s + a.amount, 0);
   const visible = showAll ? rows : rows.slice(0, LIMIT);
 
   const isPlanned  = (a) => plannedRefs.has(a.vchno);
@@ -1703,7 +1762,7 @@ function BDApPanel({ apList, plannedRefs, plannedDateByRef, bankAccounts, defaul
         <span style={{ fontSize:11, color:'#a0aec0' }}>ถึง</span>
         <YmdPicker value={dueTo} onChange={setDueTo} size="sm" />
         <button onClick={() => { setDueFrom(''); setDueTo(today); }} style={{ padding:'4px 10px', borderRadius:14, fontSize:11, fontWeight:600, cursor:'pointer', fontFamily:'inherit', border:'1px solid #fed7aa', background:'#fff', color:'#c2410c' }}>เลยกำหนด</button>
-        <button onClick={() => { setDueFrom(today); setDueTo(periodEnd); }} style={{ padding:'4px 10px', borderRadius:14, fontSize:11, fontWeight:600, cursor:'pointer', fontFamily:'inherit', border:'1px solid #fed7aa', background:'#fff', color:'#c2410c' }}>ในช่วง “{periodLabel}”</button>
+        <button onClick={() => { setDueFrom(periodStart || today); setDueTo(periodEnd); }} style={{ padding:'4px 10px', borderRadius:14, fontSize:11, fontWeight:600, cursor:'pointer', fontFamily:'inherit', border:'1px solid #fed7aa', background:'#fff', color:'#c2410c' }}>ในช่วง “{periodLabel}”</button>
         {(dueFrom || dueTo) && <button onClick={() => { setDueFrom(''); setDueTo(''); }} style={{ padding:'4px 10px', borderRadius:14, fontSize:11, fontWeight:600, cursor:'pointer', fontFamily:'inherit', border:'1px solid #e2e8f0', background:'#fff', color:'#64748b' }}>ล้างตัวกรอง</button>}
       </div>
 
@@ -2375,7 +2434,7 @@ function BDBankLogo({ name, size }) {
   );
 }
 
-function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }) {
+function BDMainSummary({ views, today, periodStart, periodEnd, periodLabel, periodCustom, canEdit, apList }) {
   const ovTick = bdUseOverrideTick();                     // ★ ต้องอยู่ใน deps ของ rows ไม่งั้นย้ายหมวดแล้วยอดไม่ขยับ
   const [pick, setPick]           = React.useState(bdSumLoadPick);
   const [pickOpen, setPickOpen]   = React.useState(false);
@@ -2410,7 +2469,12 @@ function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }
   const rows = React.useMemo(() => (views || [])
     .filter(v => pickedSet.has(v.acct.accountNo))
     .map(v => {
-      const its      = (v.items || []).filter(i => (i.date || '') <= periodEnd);
+      const its      = (v.items || []).filter(i => bdInPeriod(i.date, periodStart, periodEnd));
+      // ช่วงกำหนดเองที่เริ่มในอนาคต: รายการก่อนวันเริ่มไม่อยู่ในยอดรับ/จ่าย แต่รวมเข้า "ยอดยกมา" (แถว base)
+      //   → เงินคงเหลือสุทธิปลายช่วง = ดู "ถึงวันสิ้นสุด" เสมอ
+      const preNet   = periodStart
+        ? (v.items || []).filter(i => (i.date || '') < periodStart).reduce((s, i) => s + i.signed, 0) : 0;
+      const open     = v.base + preNet;
       const tfIn     = its.filter(i => i.kind === 'transfer' && i.signed > 0).reduce((s, i) => s + i.signed, 0);
       const tfOut    = its.filter(i => i.kind === 'transfer' && i.signed < 0).reduce((s, i) => s - i.signed, 0);
       const innReal  = its.filter(i => i.kind !== 'transfer' && i.signed > 0).reduce((s, i) => s + i.signed, 0);
@@ -2419,17 +2483,17 @@ function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }
       const byCat    = {}; BD_CAT_ORDER.forEach(c => { byCat[c] = 0; });
       outItems.forEach(i => { byCat[bdRowCat(i, apByNo)] += -i.signed; });
       return {
-        acctNo: v.acct.accountNo, acct: v.acct, base: v.base, its,
+        acctNo: v.acct.accountNo, acct: v.acct, base: open, real: v.base, preNet, its,
         tfIn, tfOut, innReal, outReal, byCat,
-        net: v.base + innReal + tfIn - outReal - tfOut,
+        net: open + innReal + tfIn - outReal - tfOut,
       };
-    }), [views, pickedSet, periodEnd, apByNo, ovTick]);
+    }), [views, pickedSet, periodStart, periodEnd, apByNo, ovTick]);
 
   const T = React.useMemo(() => {
-    const t = { base: 0, inn: 0, out: 0, tfIn: 0, tfOut: 0, net: 0, cat: {} };
+    const t = { base: 0, real: 0, preNet: 0, inn: 0, out: 0, tfIn: 0, tfOut: 0, net: 0, cat: {} };
     BD_CAT_ORDER.forEach(c => { t.cat[c] = 0; });
     rows.forEach(r => {
-      t.base += r.base; t.inn += r.innReal; t.out += r.outReal;
+      t.base += r.base; t.real += r.real; t.preNet += r.preNet; t.inn += r.innReal; t.out += r.outReal;
       t.tfIn += r.tfIn; t.tfOut += r.tfOut; t.net += r.net;
       BD_CAT_ORDER.forEach(c => { t.cat[c] += r.byCat[c] || 0; });
     });
@@ -2555,7 +2619,7 @@ function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }
   const inEntries   = pickIn(null).slice().sort(byDue);
 
   /* ยอดรวมในรูปแบบเดียวกับแถวรายบัญชี — pick() ตัวเดียวกันจึงใช้ได้ทั้งช่องบัญชีและช่องรวม */
-  const TOTROW = { base: T.base, innReal: T.inn, outReal: T.out, tfIn: T.tfIn, tfOut: T.tfOut, net: T.net, byCat: T.cat };
+  const TOTROW = { base: T.base, real: T.real, preNet: T.preNet, innReal: T.inn, outReal: T.out, tfIn: T.tfIn, tfOut: T.tfOut, net: T.net, byCat: T.cat };
 
   /* ── ตารางสรุป: เซลล์ตัวเลข ──────────────────────────────────────────────
    * 0 → ขีด · ติดลบ = แดง + พื้นแดงอ่อน (เงินไม่พอต้องเห็นทันที)
@@ -2595,7 +2659,18 @@ function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }
 
   /* ── ประกอบตารางสรุป ─────────────────────────────────────────────────── */
   const body = [];
-  body.push(sumRow('base', 'เงินคงเหลือใช้ได้', r => r.base, { bold: true, semi: true, rowBg: SK.mint }));
+  // ช่วงที่เริ่มในอนาคต: แถวตั้งต้นเป็น "ยอดยกมา ณ วันเริ่ม" + 2 แถวย่อยบอกที่มา
+  //   (ใบนี้ไม่มีกางแถว ⇒ โชว์ไว้เลย ไม่งั้นคนอ่านรูปไม่รู้ว่ายอดยกมามาจากไหน)
+  if (periodStart) {
+    const ps = bdThaiShort(periodStart);
+    body.push(sumRow('base', 'ยอดยกมา ณ ' + ps, r => r.base, { bold: true, semi: true, rowBg: SK.mint,
+      hint: 'เงินคงเหลือใช้ได้วันนี้ + รับ − จ่ายที่คาดว่าจะเกิดก่อน ' + ps }));
+    body.push(sumRow('base-real', 'เงินคงเหลือใช้ได้ (วันนี้)', r => r.real, { indent: true, rowBg: '#fff' }));
+    body.push(sumRow('base-pre', '± รับ−จ่ายก่อน ' + ps, r => r.preNet, { indent: true, rowBg: '#fff', sign: '+',
+      hint: 'รายการตั้งแต่วันนี้ถึงก่อน ' + ps + ' — ไม่นับในแถวคาดรับ/ค่าใช้จ่ายข้างล่าง' }));
+  } else {
+    body.push(sumRow('base', 'เงินคงเหลือใช้ได้', r => r.base, { bold: true, semi: true, rowBg: SK.mint }));
+  }
   if (T.inn > 0.005) body.push(sumRow('in', 'คาดรับเงินเข้า', r => r.innReal, { semi: true, sign: '+', totColor: SK.green }));
   body.push(sumRow('out', 'ค่าใช้จ่ายถึงกำหนดชำระ', r => r.outReal, { bold: true, semi: true, rowBg: SK.cream }));
   catGroups.forEach(g => body.push(sumRow('cat' + g.cat, BD_CAT_NAME[g.cat], r => (r.byCat || {})[g.cat] || 0,
@@ -2848,7 +2923,8 @@ function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }
           <div style={{ fontSize: fz(11.5), opacity: .78 }}>รอบจ่าย</div>
           <div style={{ fontSize: fz(21), fontWeight: 800, lineHeight: 1.3, margin: '1px 0 2px' }}>{periodLabel}</div>
           <div style={{ fontSize: fz(11.5), opacity: .78, whiteSpace: 'nowrap' }}>
-            {fmtDateLong(today)}{periodEnd < '9999' ? ' · ถึง ' + fmtDate(periodEnd) : ''}
+            {fmtDateLong(today)}{periodEnd < '9999'
+              ? (periodStart ? ' · ' + fmtDate(periodStart) + ' – ' + fmtDate(periodEnd) : ' · ถึง ' + fmtDate(periodEnd)) : ''}
           </div>
         </div>
         {!shot && <div data-no-capture="1" style={{ flexBasis: '100%', display: 'flex', gap: 7, justifyContent: 'flex-end', marginTop: 2, flexWrap: 'wrap' }}>
@@ -2956,7 +3032,9 @@ function BDMainSummary({ views, today, periodEnd, periodLabel, canEdit, apList }
         borderTop: '1px solid ' + (T.net < 0 ? '#f3d6d2' : SK.head),
         background: T.net < 0 ? '#fdf8f7' : SK.mint, display: 'flex', justifyContent: 'space-between',
         gap: 10, flexWrap: 'wrap', fontSize: fz(11.5), color: 'var(--ink-600)' }}>
-        <span>สรุป {rows.length} บัญชี · ช่วง “{periodLabel}”{periodEnd < '9999' ? ' (ถึง ' + fmtDate(periodEnd) + ')' : ''} · ณ {fmtDate(today)}</span>
+        <span>สรุป {rows.length} บัญชี · ช่วง “{periodLabel}”{periodCustom
+          ? (periodEnd < '9999' ? ' (' + fmtDate(periodStart || today) + ' – ' + fmtDate(periodEnd) + ')' : '')
+          : (periodEnd < '9999' ? ' (ถึง ' + fmtDate(periodEnd) + ')' : '')} · ณ {fmtDate(today)}</span>
         <span style={{ fontWeight: 800, fontSize: fz(12.5), color: T.net < 0 ? SK.red : SK.navy }}>
           เงินคงเหลือสุทธิรวม {fmtMoney(T.net)}
         </span>
@@ -2978,9 +3056,22 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
   const [editForecast, setEditForecast]       = React.useState(null);
   const [apPrefill, setApPrefill]             = React.useState(null);
   const [period, setPeriod]                   = React.useState('thisMonth');
+  // ช่วงกำหนดเอง { from, to } — ใช้ตอน period === 'custom' · แก้วันหนึ่งจนเลยอีกวัน → อีกวันเลื่อนตาม
+  const [range, setRangeState]                = React.useState(() => bdLoadRange(today));
+  const setRange = (patch) => setRangeState(cur => {
+    const nx = { ...cur, ...patch };
+    if (nx.from && nx.to && nx.to < nx.from) { if ('from' in patch) nx.to = nx.from; else nx.from = nx.to; }
+    bdSaveRange(nx);
+    return nx;
+  });
 
-  const periodEnd   = bdPeriodEnd(today, period);
-  const periodLabel = (BD_PERIODS.find(p => p.key === period) || {}).label || '';
+  const isCustom    = period === 'custom';
+  const periodEnd   = isCustom ? (range.to || '9999-12-31') : bdPeriodEnd(today, period);
+  // ขอบล่างของช่วง — มีเฉพาะช่วงกำหนดเองที่เริ่มหลังวันนี้ ('' = นับตั้งแต่ตอนนี้ เหมือนปุ่มอื่น)
+  const periodStart = isCustom && range.from && range.from > today ? range.from : '';
+  const periodLabel = isCustom
+    ? bdRangeLabel(periodStart, periodEnd)
+    : (BD_PERIODS.find(p => p.key === period) || {}).label || '';
 
   const canEdit   = window.WTPAuth ? window.WTPAuth.can('canEdit')   : true;
   const canDelete = window.WTPAuth ? window.WTPAuth.can('canDelete') : true;
@@ -3164,9 +3255,9 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
     const min = v.dayGroups.filter(g => g.date <= periodEnd).reduce((m, g) => Math.min(m, g.running), v.base);
     return min < 0;  // ยอดคงเหลือสะสมติดลบภายในช่วงที่เลือก
   }).length;
-  // ยอดจ่ายรวมเฉพาะช่วงที่เลือก (KPI)
+  // ยอดจ่ายรวมเฉพาะช่วงที่เลือก (KPI) — ช่วงกำหนดเองที่เริ่มในอนาคต ไม่นับรายการก่อนวันเริ่ม
   const periodOut = accountViews.reduce(
-    (s, v) => s + v.items.filter(i => i.signed < 0 && i.date <= periodEnd).reduce((a, i) => a - i.signed, 0),
+    (s, v) => s + v.items.filter(i => i.signed < 0 && bdInPeriod(i.date, periodStart, periodEnd)).reduce((a, i) => a - i.signed, 0),
     0
   );
   // ข้อมูลต่อบัญชีสำหรับจำลองการโอน (modal คำนวณภาระจ่ายตามช่วงของตัวเองได้)
@@ -3513,7 +3604,26 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
             {p.label}
           </button>
         ))}
-        {period !== 'all' && (
+        <button onClick={() => setPeriod('custom')} title="เลือกวันเริ่ม–วันสิ้นสุดเอง"
+          style={{
+            padding:'6px 13px', borderRadius:20, fontSize:12, fontWeight:600, cursor:'pointer', fontFamily:'inherit',
+            border:'1.5px solid ' + (isCustom ? '#3ea45f' : '#e2e8f0'),
+            background: isCustom ? '#3ea45f' : '#fff',
+            color: isCustom ? '#fff' : '#475569',
+          }}>
+          📅 กำหนดเอง
+        </button>
+        {isCustom ? (
+          <span style={{ display:'inline-flex', alignItems:'center', gap:6, flexWrap:'wrap' }}>
+            <span style={{ fontSize:12, color:'#64748b' }}>ตั้งแต่</span>
+            <DateInput size="sm" value={range.from} min={today} title="ตั้งแต่วันที่" onChange={v => setRange({ from: v || today })} />
+            <span style={{ fontSize:12, color:'#64748b' }}>ถึง</span>
+            <DateInput size="sm" value={range.to} min={range.from || today} title="ถึงวันที่" onChange={v => setRange({ to: v })} />
+            {periodStart && (
+              <span style={{ fontSize:11, color:'#94a3b8' }}>(รายการก่อน {bdThaiShort(periodStart)} รวมไว้ใน “ยอดยกมา”)</span>
+            )}
+          </span>
+        ) : period !== 'all' && (
           <span style={{ fontSize:11, color:'#94a3b8' }}>(ถึง {fmtDate(periodEnd)})</span>
         )}
       </div>
@@ -3524,8 +3634,10 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
           views={accountViews}
           apList={apList}
           today={today}
+          periodStart={periodStart}
           periodEnd={periodEnd}
           periodLabel={periodLabel}
+          periodCustom={isCustom}
           canEdit={canEdit}
         />
       )}
@@ -3544,6 +3656,7 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
             key={view.acct.id || view.acct.accountNo}
             view={view}
             today={today}
+            periodStart={periodStart}
             periodEnd={periodEnd}
             periodLabel={periodLabel}
             onQuickTransfer={openQuickTransfer}
@@ -3558,6 +3671,7 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
       <BDForecastPanel
         forecasts={forecastsRich}
         paidApSet={paidApSet}
+        periodStart={periodStart}
         periodEnd={periodEnd}
         periodLabel={periodLabel}
         today={today}
@@ -3598,6 +3712,7 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
           bankAccounts={accounts}
           defaultBank={AP_DEFAULT_BANK}
           today={today}
+          periodStart={periodStart}
           periodEnd={periodEnd}
           periodLabel={periodLabel}
           onPlan={openPlanAP}
@@ -3707,6 +3822,8 @@ const BankDiaryPage = ({ data: propData, setData, toast }) => {
           canDelete={canDelete}
           acctData={acctData}
           initialPeriod={period}
+          customEnd={isCustom ? periodEnd : ''}
+          customLabel={isCustom ? bdRangeLabel('', periodEnd) : ''}
           onSave={handleSaveTransfer}
           onClose={() => { setShowAddTransfer(false); setTransferTo(''); setEditTransfer(null); }}
         />
