@@ -2,7 +2,7 @@
 
 ## เว็บนี้คืออะไร
 
-Dashboard การเงินของ BIGDREAM — **fork ของ `WebAPP - BIO` (BIOAXEL) ที่ตัดเหลือ 11 หน้า**
+Dashboard การเงินของ BIGDREAM — **fork ของ `WebAPP - BIO` (BIOAXEL) ที่ตัดเหลือ 12 หน้า**
 (BIO เองก็ fork มาจาก Water POG อีกที) สร้างเมื่อ 2026-09-03
 
 **แยกขาดจาก BIO / Water POG ทุกชั้น:** คนละโฟลเดอร์ · คนละ repo · คนละ Supabase project ·
@@ -18,6 +18,9 @@ React 18 + Babel standalone โหลดจาก CDN · ไม่มี npm / b
 - **แก้โค้ด = เซฟไฟล์ + refresh** — แต่ต้องบั๊มพ์ `?v=` ใน `index.html` ก่อน push
   ไม่งั้น browser/GitHub Pages จะ cache ตัวเก่า
 - **รันในเครื่อง:** `python -m http.server 8000` ที่ root (file:// ไม่ได้ — Babel fetch ข้าม CORS)
+  ⚠️ เครื่องนี้ไม่มี Python (มีแต่ Node) — ทดสอบด้วย static server ของ Node ที่**ทับ `app/config.js` ตอนเสิร์ฟ**
+  ให้ `BACKEND:'offline'` · `SUPABASE_URL` ชี้ที่ว่าง · `FORCE_LOGOUT_BEFORE:0` แล้วใส่ `bdh-session` ใน localStorage เอง
+  ⇒ ทดสอบเพิ่ม/ลบข้อมูลได้โดย**ไม่แตะฐานข้อมูลจริง** (config จริง + ล็อกอินได้ = ข้อมูลทดสอบ sync ขึ้นฐานจริง)
 
 ## Backend
 
@@ -30,7 +33,7 @@ Supabase (Postgres + Realtime). ตั้งค่าที่ `app/config.js`
 data layer: `data.js` (shape + cache) → `data_sync.js` / `data_supabase.js` (sync)
 เข้าถึงผ่าน global `WTPData.*` · สิทธิ์ผ่าน `WTPAuth.*` (ประกาศใน `app.jsx`)
 
-## 11 หน้า (route → component → ไฟล์)
+## 12 หน้า (route → component → ไฟล์)
 
 | route | เมนู | component | ไฟล์ |
 |---|---|---|---|
@@ -39,6 +42,7 @@ data layer: `data.js` (shape + cache) → `data_sync.js` / `data_supabase.js` (s
 | `receipts` | ประวัติรับเงิน | `ReceiptsPage` | `page_receipts.jsx` |
 | `cf_coding` | งบกระทบยอดกระแสเงินสด | `CfCodingPage` | `page_cf_coding.jsx` |
 | `invoices` | ลูกหนี้คงค้าง | `InvoicesPage` | `page_invoices.jsx` |
+| `data_forecast` | ประมาณการรายจ่าย (2026-12-15) | `ForecastEntriesPage` | `page_data_extras.jsx` |
 | `data_pv` | ใบสำคัญจ่าย | `DataPVPage` | `page_data_extras.jsx` |
 | `data_payable` | เจ้าหนี้คงค้าง | `DataPayablePage` | `page_data_extras.jsx` |
 | `daily_balance` | บันทึกยอดธนาคาร | `DailyBalancePage` | `page_daily_balance.jsx` |
@@ -56,6 +60,7 @@ data layer: `data.js` (shape + cache) → `data_sync.js` / `data_supabase.js` (s
 ยังเรียกอยู่ → ยกมารวมไว้ที่นี่ **คงโค้ดเดิมเป๊ะ** เพื่อให้ diff กับ BIO ง่าย:
 `hpBankName` `hpBankAcNo` `HP_BANK_LOGO_DIR` `HP_BANKS` `hpBankBrand` `HpBankLogo`
 `cfPvCatKey` `cfVendorCat` `categorizePayable` `resolvePvCategory` `categorizeForecastEntry` `buildPaidVchnoSet`
+`toISODate` `inMonth` (2026-12-15 · ใช้โดยหน้าต่างก็อปประมาณการ)
 
 ⚠️ ต้องโหลด **ก่อน** ไฟล์ `page_*.jsx` ทุกตัวใน `index.html`
 
@@ -206,6 +211,11 @@ BDH ใช้ PEAK ซึ่ง GL กับสมุดรายวันใช
 
 ## กับดักที่เจอบ่อย
 
+- **ลิงก์ไปหน้าที่ถูกตัดออก** — โค้ดที่ยกมาจาก BIO มักมี `location.hash = '…'` / `<a href="#…">` ชี้หน้าที่ BDH ไม่มี
+  (`#checks` `#recurring` `#budget` `#projects` …) · ยกโค้ดมาเมื่อไหร่ให้ `grep -n "hash\|href=\"#"` ไล่ตัดทิ้ง
+  ตอนนี้ `WTPAuth.canViewPage` ตอบ `false` ให้ route ที่ไม่อยู่ใน `PAGE_GROUPS` แล้ว (route guard พาไปหน้าแรก)
+  — ก่อน 2026-12-15 role ที่ `pages:'*'` ผ่านด่านไปค้างที่หน้าที่ไม่มีจริง + `Topbar` หา `routes.daily` ไม่เจอ = **จอขาวทั้งแอป**
+  รีเฟรชก็ไม่หายเพราะ hash ยังค้าง ⇒ **อย่าลบบรรทัด `PAGE_KEY_SET.has(route)` ใน `canViewPage`**
 - **localStorage prefix** — ทุกคีย์ต้องเป็น `bdh-*`. ถ้าโฮสต์ github.io บัญชีเดียวกับ BIO จะเป็น
   origin เดียวกัน → คีย์ชนกัน = session/แคชข้ามบริษัท. ตอน copy ไฟล์จาก BIO ต้องไล่เปลี่ยน `bio-` → `bdh-`
 - **`?v=` cache-bust** — แก้ไฟล์แล้วไม่บั๊มพ์ = ผู้ใช้เห็นโค้ดเก่า
@@ -568,3 +578,22 @@ snapshot ใน `cashflowSnapshots` เก็บ `takenAt` (ISO) + `enteredBy` (
 - **⚠️ ทุกที่ที่กรองรายการตามช่วงใช้ `bdInPeriod(date, periodStart, periodEnd)` ไม่ใช่ `date <= periodEnd` เดี่ยว ๆ** และรายการก่อนวันเริ่มต้องรวมเข้ายอดยกมา (ใบสรุป `r.base = v.base + preNet` · การ์ด `openBal` · ประมาณการ `preNet`) ไม่งั้นเงินหายระหว่างทาง · เตือน "เงินไม่พอ" ยังนับตั้งแต่วันนี้ถึงวันสิ้นสุด (`shortInPeriod`/`shortAccounts` ไม่ได้แก้ — เงินติดลบก่อนวันเริ่มก็คือไม่พอจริง)
 - ยกด้วย `patch` จาก diff ของ BIO (21/29 ส่วนเข้าเอง · 8 ส่วนแก้มือ: helper · ช่องประมาณการ · ใบสรุปรอบจ่าย)
 - ทดสอบ: Node (Babel + vm + SSR) 27/27 ผ่าน — ยอดปลายช่วง 20–31 ธ.ค. = ดูถึง 31 ธ.ค. ทั้งรายบัญชีและยอดรวม · แถวย่อยยอดยกมาถูก · ไม่อ่านคีย์ของ BIO · เปิดหน้าในเครื่อง (ล็อกอินจำลอง ไม่มีข้อมูลบัญชี) ปุ่ม/ช่องวันที่/ป้ายช่วงขึ้นถูก ไม่มี error · ยังไม่ได้ดูกับยอดบัญชีจริง
+
+## 2026-12-15 — ยกหน้า "ประมาณการรายจ่าย" กลับมาจาก BIO (`data_forecast` · `ForecastEntriesPage`)
+- ผู้ใช้: "ทำหน้างบประมาณเพิ่มให้หน่อย พอเพิ่มรายการแล้วมันค้างอยู่หน้าที่ไม่มีอยู่จริงแล้วเข้าไปลบรายการไม่ได้" → ถามกลับแล้วเลือก "ประมาณการรายจ่าย" (ไม่ใช่ Budget Control Center)
+- **ต้นเหตุ:** พาเนลประมาณการใน Bank Daily นับเฉพาะรายการที่วันที่ **≥ วันนี้** ⇒ รายการที่คีย์วันย้อนหลัง / วันผ่านไปแล้วยังเป็น PLANNED
+  หายจากจอแต่ยังค้างใน `forecastEntries` และ BDH ไม่มีหน้าอื่นให้เข้าไปแก้/ลบ (หน้านี้ถูกตัดตอน fork)
+- หน้าอยู่ใน `page_data_extras.jsx` (เมนู "จัดการข้อมูล" ต่อจากลูกหนี้คงค้าง) · เป็น `DataCrudPage` ของ `forecastEntries` ตารางเดียวกับ Bank Daily
+  · ไม่ต้องรัน SQL ใหม่ · คนที่ manager ตั้ง "หน้าที่เห็น" รายคนไว้จะยังไม่เห็นเมนูนี้จนกว่าจะติ๊กเพิ่มในหน้าจัดการผู้ใช้
+- **ต่างจาก BIO:** หมวดใช้ผังกลาง `CF_CATS` 8 หมวด (BIO ยัง 1-4) · มีตัวกรอง/ป้าย **AR** (แผนรับจาก Bank Daily) · ตัดตัวกรอง BANK_RECON
+  + ลิงก์ `#recurring` · แถบเตือน ⏰ นับรายการ PLANNED ที่วันผ่านไปแล้ว (= ที่ Bank Daily ไม่โชว์) · ช่อง "วันที่บันทึก"/"วันที่จ่าย"
+  ของแถวใหม่ตั้งต้น = วันนี้ (BIO ใช้ `data.meta.asOf` ซึ่งเป็นค่าตายตัวจาก seed) · คอลัมน์ "รายการ" กว้าง 260 (ไม่งั้นจอแคบเหลือ 0 — ตาราง fixed-layout) · ไม่โชว์ JOB_NO
+  · ตัวเลือก EXPENSE_TYPE มี AP/AR ด้วย — แก้แถวที่ Bank Daily สร้างแล้วค่าไม่หาย
+- **📋 ก็อปประมาณการยกชุดจากเดือนก่อน** (`CfCopyForecastModal` · ยกจาก BIO `page_cashflow.jsx` มาไว้ข้างหน้านี้) — ไม่ก็อป AP **และ AR**
+  (ผูกใบเจ้าหนี้/ใบแจ้งหนี้ด้วย REF_DOC — ก็อปไป = หนี้ผี/ลูกหนี้ผี) · `toISODate`/`inMonth` ยกไปไว้ `shared_bits.jsx` (โค้ด BIO เป๊ะ)
+- ลบได้เฉพาะ manager (`canDelete`) เหมือนทั้งแอป · staff เห็น/แก้ได้ (เลื่อนวันให้กลับมาโผล่ใน Bank Daily ได้) — แถบเตือนบอกไว้
+- ปุ่ม 🗑 ลบ AP ที่จ่ายผ่าน PV แล้ว (`staleApIds`) ไม่ต้องคุมด้วย `_apPartiallyPaid` — เงื่อนไข "ไม่อยู่ในเจ้าหนี้คงค้างแล้ว" กันใบจ่ายบางส่วนไว้แล้ว
+- พ่วงแก้: route ที่ไม่มีจริง → ไม่จอขาวแล้ว (ดู "กับดักที่เจอบ่อย") · Bank Daily หน้าต่าง ⏰ เช็คเลยกำหนด ตัดปุ่ม "จัดการเช็คทั้งหมด →" (`#checks`) เป็นปุ่ม "ปิด"
+- ทดสอบในเครื่อง (Node static server + config ออฟไลน์ ไม่แตะ Supabase · ข้อมูลทดสอบใส่ผ่าน `__wtpSetData`): `#checks`/`#budget`/hash ว่าง → เด้งไปงบกระแสเงินสด ไม่จอขาว ·
+  หน้าขึ้นครบ 10 แถว · ตัวกรอง AR · ลบรายการวันย้อนหลังได้ (แถบเตือนนับลด) · ก็อป พ.ย. → ธ.ค. ได้แถวเงินเดือน (ข้าม AR) แล้วโผล่ใน Bank Daily "เดือนนี้" ·
+  staff ไม่มีปุ่มลบ · ไม่มี console error · ยังไม่ได้ลองกับข้อมูลจริงบน Supabase

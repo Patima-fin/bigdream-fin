@@ -1707,7 +1707,593 @@ function ImportPreview({ preview, fieldByKey, subFields = [], deleteMissing, set
 
 // ─── Page configs ─────────────────────────────────────────────────────────────
 
-// ForecastEntriesPage (ประมาณการรายจ่าย) ถูกตัดออกจาก BIGDREAM — ไม่อยู่ใน 10 หน้าที่ใช้
+// ─── ก็อปประมาณการยกชุดข้ามเดือน (ยกจาก BIO page_cashflow.jsx · 2026-12-15) ─────────
+//   ขึ้นเดือนใหม่ทีต้องคีย์รายการประจำใหม่ทั้งชุด (เงินเดือน · ค่าเช่า · ค่าน้ำไฟ · ค่างวด)
+//   → ก็อปจากเดือนก่อนมายกชุดก่อน ให้ "มีรายการ" แล้วค่อยไล่แก้ตัวเลขทีหลัง
+//   กติกา: เลื่อนวันตามเดือนใหม่ · ยอดเดิม · สถานะกลับเป็น PLANNED ทุกแถว
+//   วันที่ 29-31 ที่ไม่มีในเดือนปลายทาง → ตกลงมาที่วันสุดท้ายของเดือน (ไม่เด้งข้ามเดือน)
+//   ★ ต่างจาก BIO: ไม่มีหน้า #recurring (ทะเบียนค่าใช้จ่ายประจำ) · หมวดใช้ผังกลาง CF_CATS 8 หมวด
+//     · ไม่ก็อป AR (ประมาณการรับที่วางจากใบแจ้งหนี้ใน Bank Daily — ก็อปไป = ลูกหนี้ผี)
+function cfShiftDateToMonth(dateISO, year, month) {
+  const iso  = toISODate(dateISO);
+  const day  = Number(String(iso || '').split('-')[2]) || 1;
+  const last = new Date(year, month, 0).getDate();
+  const d    = Math.min(day, last);
+  return `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+//   ก็อปได้เฉพาะ "ประมาณการที่คีย์มือ" เท่านั้น —
+//   AP = ผูกใบเจ้าหนี้จริง (ก็อปมาเดือนใหม่ = หนี้ผี ไม่มีใบจริงรองรับ)
+//   AR = ผูกใบแจ้งหนี้ (วางประมาณการรับจาก Bank Daily) — ก็อปมา = คาดรับเงินที่ไม่มีใบรองรับ
+//   BANK_RECON / RECURRING = ข้อมูลที่ติดมาจาก BIO · CANCELED = ยกเลิกไปแล้ว
+function cfIsCopyableForecast(fe) {
+  const et = String(fe.EXPENSE_TYPE || '').trim().toUpperCase();
+  if (et === 'AP' || et === 'AR' || et === 'BANK_RECON' || et === 'RECURRING') return false;
+  return String(fe.STATUS || '').trim().toUpperCase() !== 'CANCELED';
+}
+//   กันก็อปซ้ำ — รายการที่ (ชื่อ + วันที่ + ยอด) ตรงกับของที่มีอยู่แล้วในเดือนปลายทาง
+//   จะถูกติ๊กออกให้ตั้งแต่แรก (ติ๊กกลับเองได้ถ้าตั้งใจให้มี 2 รอบจริงๆ)
+function cfForecastDupKey(desc, iso, amount) {
+  return [
+    String(desc || '').trim().toLowerCase(),
+    Number(String(iso || '').split('-')[2]) || 0,
+    Math.round(Math.abs(Number(amount) || 0)),
+  ].join('|');
+}
+// ป้ายหมวดของรายการประมาณการ — ฝั่งรับไม่มีหมวดรายจ่าย (โชว์ป้ายฝั่งรับแทน)
+//   categorizeForecastEntry คืน 0 ได้ (ไม่เข้ากฎไหนเลย) ⇒ ปิดท้ายด้วย CF_CAT_FALLBACK เอง
+function feCatLabel(fe) {
+  const amount = Number(fe.AMOUNT || fe.amount || 0);
+  if (amount > 0) return String(fe.EXPENSE_TYPE || '').trim().toUpperCase() === 'LOAN' ? 'เงินกู้' : 'รับเงิน';
+  const n = categorizeForecastEntry(fe) || CF_CAT_FALLBACK;
+  return n + ' · ' + cfCatLabel(n);
+}
+
+//   targetPick = ให้เลือก "เดือนปลายทาง" ได้เอง (หน้าประมาณการรายจ่ายไม่มีตัวเลือกเดือนของตัวเอง)
+function CfCopyForecastModal({ data, year, month, monthNames, onClose, onCopy, targetPick }) {
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const prevKeyOf = (y, m) => `${m === 1 ? y - 1 : y}-${pad2(m === 1 ? 12 : m - 1)}`;
+
+  const [tgtKey, setTgtKey] = dxState(`${year}-${pad2(month)}`);
+  const tgtY = Number(tgtKey.split('-')[0]);
+  const tgtM = Number(tgtKey.split('-')[1]);
+  const [srcKey, setSrcKey] = dxState(() => prevKeyOf(year, month));
+  const srcY = Number(srcKey.split('-')[0]);
+  const srcM = Number(srcKey.split('-')[1]);
+  // เปลี่ยนเดือนปลายทาง → ตั้งต้นทางเป็น "เดือนก่อนหน้าเดือนนั้น" ให้อัตโนมัติ (แก้เองต่อได้)
+  const changeTarget = (k) => {
+    setTgtKey(k);
+    const y = Number(k.split('-')[0]), m = Number(k.split('-')[1]);
+    setSrcKey(prevKeyOf(y, m));
+  };
+
+  // เดือนต้นทางเลือกย้อนหลังได้ 12 เดือน (เดือนก่อนหน้าคีย์ไม่ครบ → ย้อนไปหยิบเดือนที่ครบแทน)
+  const monthOpts = dxMemo(() => {
+    const out = [];
+    for (let i = 1; i <= 12; i++) {
+      let m = tgtM - i, y = tgtY;
+      while (m <= 0) { m += 12; y -= 1; }
+      out.push({ v: `${y}-${pad2(m)}`, label: `${monthNames[m - 1]} ${y}` });
+    }
+    return out;
+  }, [tgtY, tgtM]);
+
+  // เดือนปลายทางให้เลือก — ย้อนหลัง 3 เดือน ถึงล่วงหน้า 9 เดือน จากเดือนตั้งต้น
+  const targetOpts = dxMemo(() => {
+    const out = [];
+    for (let i = -3; i <= 9; i++) {
+      let m = month + i, y = year;
+      while (m <= 0) { m += 12; y -= 1; }
+      while (m > 12)  { m -= 12; y += 1; }
+      out.push({ v: `${y}-${pad2(m)}`, label: `${monthNames[m - 1]} ${y}` });
+    }
+    return out;
+  }, [year, month]);
+
+  // รายการที่มีอยู่แล้วในเดือนปลายทาง — ใช้เช็คซ้ำ
+  const existingKeys = dxMemo(() => {
+    const s = new Set();
+    (data.forecastEntries || []).forEach(fe => {
+      const d = toISODate(fe.PAYMENT_DATE || fe.DATE);
+      if (!inMonth(d, tgtY, tgtM)) return;
+      s.add(cfForecastDupKey(fe.DESCRIPTION, d, fe.AMOUNT));
+    });
+    return s;
+  }, [data.forecastEntries, tgtY, tgtM]);
+
+  const cands = dxMemo(() => {
+    const out = [];
+    (data.forecastEntries || []).forEach(fe => {
+      if (!cfIsCopyableForecast(fe)) return;
+      const d = toISODate(fe.PAYMENT_DATE || fe.DATE);
+      if (!inMonth(d, srcY, srcM)) return;
+      const newDate = cfShiftDateToMonth(d, tgtY, tgtM);
+      const amount = Number(fe.AMOUNT || fe.amount || 0);
+      out.push({
+        fe, id: fe.id, oldDate: d, newDate, amount,
+        desc: fe.DESCRIPTION || '—',
+        catLabel: feCatLabel(fe),
+        dup: existingKeys.has(cfForecastDupKey(fe.DESCRIPTION, newDate, fe.AMOUNT)),
+      });
+    });
+    return out.sort((a, b) => (a.newDate < b.newDate ? -1 : a.newDate > b.newDate ? 1 : 0));
+  }, [data.forecastEntries, srcY, srcM, tgtY, tgtM, existingKeys]);
+
+  // ติ๊กไว้ทั้งหมด ยกเว้นที่ซ้ำกับของเดิมในเดือนปลายทาง
+  const [sel, setSel] = dxState({});
+  dxEffect(() => {
+    const s = {};
+    cands.forEach(c => { s[c.id] = !c.dup; });
+    setSel(s);
+  }, [cands]);
+
+  // ── แก้รายละเอียดก่อนก็อป (วันที่ / ชื่อรายการ / ยอด) ──────────────────
+  //   แก้ที่นี่ = แก้เฉพาะ "แถวใหม่ที่กำลังจะสร้าง" — ของเดือนต้นทางไม่ถูกแตะ
+  //   เก็บแยกใน edits (key = id แถวต้นทาง) · เปลี่ยนเดือนแล้วล้างทิ้ง เริ่มใหม่
+  const [edits, setEdits] = dxState({});
+  dxEffect(() => { setEdits({}); }, [cands]);
+  const setEdit = (id, patch) => setEdits(prev => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
+  const fmtMag = (v) => {
+    const m = Math.abs(Number(v) || 0);
+    if (!m) return '';
+    return m.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  };
+  //   พิมพ์ได้เฉพาะตัวเลข + จุดทศนิยม แล้วใส่ comma ให้ระหว่างพิมพ์
+  const fmtAmtInput = (raw) => {
+    const cleaned = String(raw).replace(/[^\d.]/g, '');
+    const [intPart, ...rest] = cleaned.split('.');
+    const dec = rest.length ? '.' + rest.join('').slice(0, 2) : '';
+    const int = intPart.replace(/^0+(?=\d)/, '');
+    return (int ? Number(int).toLocaleString('en-US') : (dec ? '0' : '')) + dec;
+  };
+  const parseAmt = (s) => Number(String(s).replace(/,/g, '')) || 0;
+
+  //   แถวที่ใช้จริง = ค่าที่แก้แล้ว (ยังไม่แก้ = ค่าที่ก็อปมาตรงๆ) · dup/ยอดรวมคิดจากค่าที่แก้
+  const rows = cands.map(c => {
+    const e = edits[c.id] || {};
+    const date   = e.date   != null ? e.date   : c.newDate;
+    const desc   = e.desc   != null ? e.desc   : c.desc;
+    const amount = e.amount != null ? e.amount : c.amount;
+    return { ...c, date, desc, amount,
+      origAmount: c.amount,                      // ไว้คงเครื่องหมาย จ่าย(−)/รับ(+) ตอนพิมพ์ยอดใหม่
+      amountStr: e.amountStr != null ? e.amountStr : fmtMag(c.amount),
+      edited: date !== c.newDate || desc !== c.desc || amount !== c.amount,
+      dup: existingKeys.has(cfForecastDupKey(desc, date, amount)) };
+  });
+
+  const picked = rows.filter(c => sel[c.id]);
+  const nDup   = rows.filter(c => c.dup).length;
+  const sumOut = picked.filter(c => c.amount < 0).reduce((s, c) => s + Math.abs(c.amount), 0);
+  const sumIn  = picked.filter(c => c.amount > 0).reduce((s, c) => s + c.amount, 0);
+  const allOn  = rows.length > 0 && picked.length === rows.length;
+  const toggleAll = () => {
+    const s = {};
+    rows.forEach(c => { s[c.id] = !allOn; });
+    setSel(s);
+  };
+
+  const th = { padding: '5px 8px', textAlign: 'left', fontSize: 11.5, color: 'var(--ink-600)', fontWeight: 600 };
+  const td = { padding: '4px 8px', fontSize: 12 };
+  const inp = (extra) => ({
+    padding: '3px 7px', border: '1px solid var(--ink-200)', borderRadius: 6, background: 'var(--surface)',
+    color: 'inherit', fontSize: 12, fontFamily: 'inherit', outline: 'none', ...extra,
+  });
+  const stopClick = (e) => e.stopPropagation();   // กดในช่องกรอก ≠ ติ๊กเลือก/ยกเลิกแถว
+
+  return (
+    <Modal open title={`ก็อปประมาณการยกชุด → ${monthNames[tgtM - 1]} ${tgtY}`} maxWidth={960} onClose={onClose}
+      footer={<>
+        <button className="btn" onClick={onClose}>ยกเลิก</button>
+        <button className="btn btn-primary" disabled={picked.length === 0}
+          onClick={() => onCopy(picked, { year: tgtY, month: tgtM, label: `${monthNames[tgtM - 1]} ${tgtY}` })}
+          style={picked.length === 0 ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}>
+          <Icon name="copy" size={14} /> ก็อปมา {picked.length} รายการ
+        </button>
+      </>}>
+      {/* เลือกเดือนต้นทาง */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+        <span style={{ fontSize: 12.5, color: 'var(--ink-600)' }}>ก็อปจากเดือน</span>
+        <select value={srcKey} onChange={e => setSrcKey(e.target.value)}
+          style={{ padding: '5px 10px', borderRadius: 8, border: '1.5px solid var(--ink-300)', background: 'var(--surface)',
+                   color: 'inherit', fontSize: 13, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}>
+          {monthOpts.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
+        </select>
+        <span style={{ fontSize: 12.5, color: 'var(--ink-600)' }}>→ มาที่</span>
+        {targetPick
+          ? <select value={tgtKey} onChange={e => changeTarget(e.target.value)}
+              style={{ padding: '5px 10px', borderRadius: 8, border: '1.5px solid var(--brand-500)', background: 'var(--surface)',
+                       color: 'inherit', fontSize: 13, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}>
+              {targetOpts.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
+            </select>
+          : <b style={{ fontSize: 13.5 }}>{monthNames[tgtM - 1]} {tgtY}</b>}
+        <span style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--ink-500)' }}>
+          เลื่อนวันตามเดือนใหม่ · สถานะ PLANNED · <strong style={{ color: 'var(--ink-600)' }}>แก้วัน/ชื่อ/ยอดในตารางได้เลยก่อนกดก็อป</strong>
+        </span>
+      </div>
+
+      {/* สรุปสิ่งที่จะก็อป */}
+      <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
+        {[
+          { label: 'จะก็อป',      txt: `${picked.length} / ${rows.length} รายการ`, color: 'var(--brand-600)' },
+          { label: 'รวมคาดจ่าย', txt: fmtNum(sumOut, 0), color: 'var(--bad)' },
+          { label: 'รวมคาดรับ',  txt: fmtNum(sumIn, 0),  color: 'var(--good)' },
+        ].map(({ label, txt, color }) => (
+          <div key={label} style={{ flex: 1, background: 'var(--ink-50)', borderRadius: 8, padding: '8px 14px', textAlign: 'center' }}>
+            <div style={{ fontSize: 11, color: 'var(--ink-500)', marginBottom: 2 }}>{label}</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color, fontVariantNumeric: 'tabular-nums' }}>{txt}</div>
+          </div>
+        ))}
+      </div>
+
+      {nDup > 0 && (
+        <div style={{ fontSize: 11.5, color: 'var(--warn)', marginBottom: 8 }}>
+          ⚠ มี {nDup} รายการที่เดือน {monthNames[tgtM - 1]} มีอยู่แล้ว (ชื่อ+วัน+ยอดตรงกัน) — ติ๊กออกให้แล้ว กันก็อปซ้ำ
+        </div>
+      )}
+
+      {rows.length === 0 ? (
+        <div style={{ padding: 26, textAlign: 'center', color: 'var(--ink-500)', fontSize: 12.5 }}>
+          เดือนที่เลือกไม่มีรายการประมาณการที่คีย์มือ<br />
+          <span style={{ fontSize: 11.5, color: 'var(--ink-400)' }}>
+            (ไม่นับแผนจ่ายเจ้าหนี้ / แผนรับเงินจากใบแจ้งหนี้ ที่วางจาก Bank Daily)
+          </span>
+        </div>
+      ) : (
+        <div style={{ maxHeight: '46vh', overflow: 'auto', border: '1px solid var(--ink-100)', borderRadius: 8 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead style={{ position: 'sticky', top: 0, background: 'var(--ink-100)', zIndex: 1 }}>
+              <tr>
+                <th style={{ ...th, width: 34, textAlign: 'center' }}>
+                  <input type="checkbox" checked={allOn} onChange={toggleAll} style={{ cursor: 'pointer' }}
+                    title={allOn ? 'ติ๊กออกทั้งหมด' : 'ติ๊กทั้งหมด'} />
+                </th>
+                <th style={{ ...th, width: 196 }}>วันที่จ่าย <span style={{ fontWeight: 400, color: 'var(--ink-400)' }}>(เดิม → ใหม่)</span></th>
+                <th style={th}>รายการ</th>
+                <th style={{ ...th, width: 150 }}>หมวด</th>
+                <th style={{ ...th, width: 122, textAlign: 'right' }}>จำนวน</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(c => (
+                <tr key={c.id} onClick={() => setSel(s => ({ ...s, [c.id]: !s[c.id] }))}
+                  style={{ borderBottom: '1px solid var(--ink-100)', cursor: 'pointer',
+                           background: sel[c.id] ? 'color-mix(in oklch, var(--brand-500) 8%, transparent)' : 'transparent',
+                           opacity: sel[c.id] ? 1 : 0.6 }}>
+                  <td style={{ ...td, textAlign: 'center' }}>
+                    <input type="checkbox" checked={!!sel[c.id]} onChange={() => {}} style={{ cursor: 'pointer' }} />
+                  </td>
+                  <td style={{ ...td, whiteSpace: 'nowrap', color: 'var(--ink-500)' }}>
+                    {fmtDate(c.oldDate)} <span style={{ color: 'var(--ink-300)' }}>→</span>{' '}
+                    <input type="date" value={c.date} onClick={stopClick}
+                      onChange={e => setEdit(c.id, { date: e.target.value })}
+                      title="วันที่จ่ายของแถวใหม่ — แก้ได้"
+                      style={inp({ width: 124, fontWeight: 700 })} />
+                  </td>
+                  <td style={td}>
+                    <input type="text" value={c.desc} onClick={stopClick}
+                      onChange={e => setEdit(c.id, { desc: e.target.value })}
+                      placeholder="ชื่อรายการ"
+                      style={inp({ width: '100%', boxSizing: 'border-box' })} />
+                    {c.dup && <span style={{ fontSize: 10.5, color: 'var(--warn)' }}>· มีอยู่แล้วในเดือนปลายทาง</span>}
+                    {c.edited && <span title="แก้จากของเดิมแล้ว" style={{ fontSize: 10.5, color: 'var(--brand-600)', marginLeft: 6 }}>✏️ แก้แล้ว</span>}
+                  </td>
+                  <td style={{ ...td, color: 'var(--ink-500)' }}>{c.catLabel}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>
+                    <input type="text" inputMode="decimal" value={c.amountStr} onClick={stopClick}
+                      onChange={e => {
+                        const s = fmtAmtInput(e.target.value);
+                        setEdit(c.id, { amountStr: s, amount: (c.origAmount < 0 ? -1 : 1) * parseAmt(s) });
+                      }}
+                      placeholder="0"
+                      title={c.origAmount < 0 ? 'ยอดจ่าย — พิมพ์เป็นเลขบวก ระบบคงเครื่องหมายจ่ายให้' : 'ยอดรับ'}
+                      style={inp({ width: 108, textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 600,
+                                   color: c.origAmount < 0 ? 'var(--bad)' : 'var(--good)' })} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// ─── ประมาณการรายจ่าย (ยกจาก BIO · 2026-12-15) ────────────────────────────────
+//   ตาราง forecastEntries ทั้งก้อน — รายการเดียวกับที่ ➕ เพิ่มประมาณการ / วางแผนจ่าย AP /
+//   วางประมาณการรับ ใน Bank Daily สร้าง · เหตุที่ต้องมี: พาเนลประมาณการใน Bank Daily โชว์เฉพาะ
+//   รายการที่วันที่ ≥ วันนี้ ⇒ รายการที่วันผ่านไปแล้ว (หรือคีย์วันย้อนหลัง) หายจากจอแต่ยังค้างในฐานข้อมูล
+//   ไม่มีที่ให้เข้าไปแก้/ลบ — หน้านี้เห็นทุกรายการไม่ว่าวันไหน
+//   ★ ต่างจาก BIO: หมวดใช้ผังกลาง CF_CATS (8 หมวด · BIO ยังเป็น 1-4) · มีตัวกรอง/ป้าย AR ·
+//     ไม่มีลิงก์ไปหน้า #recurring / ตัวกรอง BANK_RECON (BIGDREAM ไม่มีหน้านั้น)
+function ForecastEntriesPage({ data, setData, toast }) {
+  // Build Bank_AC options from active bank accounts (skip closed/dormant)
+  // Supports both legacy seed schema (accountNo/bankName) and v2 sync schema (Bank_AC/BANK_NAME)
+  const bankOptions = dxMemo(() => {
+    const accounts = (data.bankAccounts || [])
+      .filter(b => {
+        const t = String(b.accountType || b.account_type || '').toLowerCase();
+        return t !== 'closed' && t !== 'dormant';   // active accounts only
+      })
+      .map(b => {
+        const ac   = b.Bank_AC || b.bankAc || b.bank_ac || b.accountNo || b.account_no || '';
+        const name = b.BANK_NAME || b.bankName || b.bank_name || '';
+        return {
+          value: ac,
+          label: ac ? `${name} · ${ac}` : (name || '— ไม่ทราบบัญชี —'),
+        };
+      })
+      .filter(o => o.value);
+    return [{ value: '', label: '— เลือกบัญชี —' }, ...accounts];
+  }, [data.bankAccounts]);
+
+  // ── รายการ AP ที่ "ตัด PV แล้ว + ไม่อยู่ในเจ้าหนี้คงค้างแล้ว" → ลบออกจริง (ไม่ควรอยู่หน้านี้) ──
+  //    เฉพาะแถววางแผนจ่าย AP (EXPENSE_TYPE='AP', ยังไม่ ACTUAL/BOOKED) ที่ REF_DOC:
+  //    (1) มี PV ตัดไปแล้ว (∈ pvSettledDocs) และ (2) ไม่อยู่ในเจ้าหนี้ (∉ payables.vchno)
+  //    ★ ไม่ต้องคุมด้วย _apPartiallyPaid — ใบที่จ่ายบางส่วนยังอยู่ในเจ้าหนี้คงค้าง ⇒ ข้อ (2) กันไว้แล้ว
+  const staleApIds = dxMemo(() => {
+    const norm = (s) => String(s == null ? '' : s).trim();
+    const fe = data.forecastEntries || [], pv = data.pvVouchers || [], ap = data.payables || [];
+    if (!fe.length || !pv.length) return [];
+    const paid = new Set(); pv.forEach(p => pvSettledDocs(p).forEach(d => paid.add(d)));   // AP_No + บิลย่อย settles[]
+    const pay  = new Set(ap.map(p => norm(p.vchno)).filter(Boolean));
+    const ids = [];
+    fe.forEach(e => {
+      const et  = norm(e.EXPENSE_TYPE || e.expense_type).toUpperCase();
+      const st  = norm(e.STATUS || e.status).toUpperCase();
+      const ref = norm(e.REF_DOC || e.ref_doc);
+      if (et !== 'AP' || !ref) return;
+      if (st === 'ACTUAL' || st === 'BOOKED' || st === 'DONE') return;
+      if (paid.has(ref) && !pay.has(ref)) ids.push(e.id);
+    });
+    return ids;
+  }, [data.forecastEntries, data.pvVouchers, data.payables]);
+
+  // ลบจริง — ทำเป็น "แบตช์" ไม่เกิน ~25% ของตารางต่อรอบ เพื่อไม่ชน mass-delete guard ของ sync
+  //   (กรณีปกติมีไม่กี่รายการ → ลบครบในคลิกเดียว · ถ้าเยอะให้กดซ้ำจนหมด)
+  const purgePaidAp = () => {
+    const ids = staleApIds;
+    if (!ids.length) return;
+    const total = (data.forecastEntries || []).length;
+    const safeBatch = Math.max(1, Math.floor(total * 0.25));
+    const batch = ids.slice(0, safeBatch);
+    const remaining = ids.length - batch.length;
+    if (!confirm(`ลบรายการ AP ที่จ่ายผ่าน PV แล้ว (และไม่อยู่ในเจ้าหนี้คงค้าง) ถาวร ${batch.length} รายการ?`
+      + (remaining > 0 ? `\n\n(มีทั้งหมด ${ids.length} รายการ — รอบนี้ลบ ${batch.length} กันระบบกันข้อมูลหายบล็อก · กดซ้ำเพื่อลบที่เหลือ ${remaining})` : ''))) return;
+    const set = new Set(batch);
+    let updated;
+    setData(d => { updated = { ...d, forecastEntries: (d.forecastEntries || []).filter(r => !set.has(r.id)) }; return updated; });
+    if (updated && window.WTPData && window.WTPData.forceSyncNow) setTimeout(() => window.WTPData.forceSyncNow(updated), 0);
+    if (toast) toast(`ลบ ${batch.length} รายการแล้ว` + (remaining > 0 ? ` · เหลืออีก ${remaining}` : ' · ครบแล้ว'));
+  };
+
+  // ── ก็อปประมาณการยกชุดจากเดือนก่อน ──
+  //   ขึ้นเดือนใหม่ทีต้องคีย์รายการประจำใหม่หมด — ดึงของเดือนก่อนมาทั้งชุดก่อน แล้วค่อยไล่แก้ตัวเลข
+  const feCanEdit = window.WTPAuth ? window.WTPAuth.can('canEdit') : true;
+  const feCanDelete = window.WTPAuth ? window.WTPAuth.can('canDelete') : true;
+  const [copyOpen, setCopyOpen] = dxState(false);
+  const nowFe = new Date();
+  const todayISO = `${nowFe.getFullYear()}-${String(nowFe.getMonth() + 1).padStart(2, '0')}-${String(nowFe.getDate()).padStart(2, '0')}`;
+  const handleCopyForecast = (picked, tgt) => {
+    if (!picked || !picked.length) return;
+    const stamp = Date.now();
+    const rows = picked.map((c, i) => ({
+      id: (window.WTPData && WTPData.newId) ? WTPData.newId() : ('fe-cp-' + stamp + '-' + i),
+      DATE:         todayISO,
+      // ★ ใช้ค่าที่ user แก้ในหน้าต่างก็อป (c.date/c.desc/c.amount) ไม่ใช่ค่าเดิมของแถวต้นทาง
+      PAYMENT_DATE: c.date || c.newDate,
+      EXPENSE_TYPE: c.fe.EXPENSE_TYPE || 'Manual',
+      DESCRIPTION:  String(c.desc || '').trim() || c.fe.DESCRIPTION || '',
+      JOB_NO:       c.fe.JOB_NO || null,
+      PROJECT_NAME: c.fe.PROJECT_NAME || null,
+      AMOUNT:       c.amount != null ? c.amount : c.fe.AMOUNT,
+      Bank_AC:      c.fe.Bank_AC || null,
+      STATUS:       'PLANNED',
+      CATEGORY:     c.fe.CATEGORY || null,
+      IS_ACCRUED:   c.fe.IS_ACCRUED || null,
+      NOTE:         c.fe.NOTE || null,
+      ACTUAL_AMOUNT: null, ACTUAL_DATE: null, REF_DOC: null, BOOKED_AT: null,
+      CFS_ACTIVITY: c.fe.CFS_ACTIVITY || null,
+    }));
+    let updated;
+    setData(d => { updated = { ...d, forecastEntries: [...(d.forecastEntries || []), ...rows] }; return updated; });
+    if (updated && window.WTPData && window.WTPData.forceSyncNow) setTimeout(() => window.WTPData.forceSyncNow(updated), 0);
+    setCopyOpen(false);
+    if (toast) toast(`ก็อปประมาณการมา ${rows.length} รายการ → ${(tgt && tgt.label) || 'เดือนที่เลือก'} · ปรับตัวเลขได้เลย`);
+  };
+
+  // รายการที่วันที่ผ่านไปแล้วแต่ยังเป็น PLANNED — Bank Daily ไม่โชว์แล้ว (นับเฉพาะวันนี้เป็นต้นไป)
+  //   ⇒ บอกให้รู้ว่ามีของค้าง จะได้ลบ/เลื่อนวันที่นี่ (ต้นเหตุที่ต้องยกหน้านี้กลับมา)
+  const pastPlanned = dxMemo(() => (data.forecastEntries || []).filter(e => {
+    const st = String(e.STATUS || e.status || 'PLANNED').trim().toUpperCase();
+    if (st !== 'PLANNED' && st !== '') return false;
+    const d = toISODate(e.PAYMENT_DATE || e.payment_date || '');
+    return !d || d < todayISO;
+  }).length, [data.forecastEntries, todayISO]);
+
+  const copyBar = feCanEdit ? (
+    <div className="card" style={{ padding: '10px 16px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+      <div style={{ flex: 1, minWidth: 220 }}>
+        <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ink-800)' }}>📋 ขึ้นเดือนใหม่ — ก็อปประมาณการยกชุดจากเดือนก่อน</div>
+        <div style={{ fontSize: 11.5, color: 'var(--ink-500)', marginTop: 2 }}>
+          ดึงรายการที่คีย์มือมาทั้งเดือน เลื่อนวันให้อัตโนมัติ แล้วค่อยแก้ตัวเลขทีหลัง ·
+          ไม่ก็อปแผนจ่ายเจ้าหนี้ / แผนรับเงินจากใบแจ้งหนี้ (วางใหม่ที่หน้า Bank Daily)
+        </div>
+      </div>
+      <button className="btn btn-primary" onClick={() => setCopyOpen(true)}>
+        <Icon name="copy" size={14} /> ก็อปประมาณการ
+      </button>
+    </div>
+  ) : null;
+  const copyModal = copyOpen ? (
+    <CfCopyForecastModal
+      data={data}
+      year={nowFe.getFullYear()}
+      month={nowFe.getMonth() + 1}
+      monthNames={['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.']}
+      targetPick
+      onClose={() => setCopyOpen(false)}
+      onCopy={handleCopyForecast}
+    />
+  ) : null;
+
+  const pastBanner = pastPlanned > 0 ? (
+    <div className="card" style={{ padding: '10px 16px', marginBottom: 14, borderLeft: '4px solid var(--warn)',
+      background: 'color-mix(in oklch, var(--warn) 6%, var(--surface))', fontSize: 12.5, color: 'var(--ink-700)' }}>
+      ⏰ มีรายการ <strong>PLANNED</strong> ที่วันที่จ่ายผ่านไปแล้ว (หรือไม่มีวันที่) <strong>{pastPlanned}</strong> รายการ —
+      <strong> ไม่โชว์ใน Bank Daily แล้ว</strong> (Bank Daily นับเฉพาะวันนี้เป็นต้นไป) · เปิดรายการเพื่อเลื่อนวัน
+      {feCanDelete ? ' หรือลบทิ้ง' : ' · ลบได้เฉพาะบัญชีหัวหน้า (manager)'} · เรียงตาม "วันที่จ่าย" เพื่อหาง่าย
+    </div>
+  ) : null;
+
+  const purgeBanner = staleApIds.length > 0 ? (
+    <div className="card" style={{ padding: '12px 16px', marginBottom: 14, borderLeft: '4px solid var(--bad)',
+      background: 'color-mix(in oklch, var(--bad) 5%, var(--surface))', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+      <div style={{ flex: 1, minWidth: 200 }}>
+        <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ink-800)' }}>
+          🗑 มีรายการ AP ที่จ่ายผ่าน PV แล้ว {staleApIds.length} รายการ — ไม่ควรอยู่ในประมาณการ
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--ink-500)', marginTop: 2 }}>
+          ตัด PV แล้ว + ไม่อยู่ในเจ้าหนี้คงค้างแล้ว · AP ที่ยังมีประมาณการให้จัดการที่หน้า Bank Daily
+        </div>
+      </div>
+      {feCanDelete && (
+        <button className="btn" style={{ background: 'var(--bad)', color: '#fff', border: 'none' }} onClick={purgePaidAp}>
+          <Icon name="trash" size={14} /> ลบถาวร ({staleApIds.length})
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  // หมวด = ผังกลาง CF_CATS (shared_bits.jsx) — ห้าม hardcode รายหมวดซ้ำ (ดู CLAUDE.md หัวข้อ 2026-09-14)
+  const catOptions = [{ value: '', label: '— จัดหมวดอัตโนมัติจากชื่อรายการ —' }]
+    .concat(CF_CATS.map(c => ({ value: String(c.code), label: `${c.code} · ${c.name}` })));
+
+  return (
+    <DataCrudPage data={data} setData={setData} toast={toast} config={{
+      banner: <>{pastBanner}{copyBar}{purgeBanner}{copyModal}</>,
+      title: 'ประมาณการรายจ่าย · รายการประมาณการทั้งหมด',
+      sub: 'forecastEntries · รายการเดียวกับประมาณการในหน้า Bank Daily — ที่นี่เห็นทุกรายการ รวมที่วันผ่านไปแล้ว · วาง RAW ได้เลย',
+      dataKey: 'forecastEntries',
+      addLabel: 'เพิ่มรายการ',
+      singular: 'รายการ',
+      searchPlaceholder: 'ค้นหา DESCRIPTION / JOB_NO / CATEGORY…',
+      searchKeys: ['DESCRIPTION', 'JOB_NO', 'PROJECT_NAME', 'CATEGORY', 'NOTE', 'REF_DOC'],
+      filters: [
+        { key: 'Manual', label: 'Manual (กรอกเอง)' },
+        { key: 'AP',     label: 'AP (วางแผนจ่าย)' },
+        { key: 'AR',     label: 'AR (วางแผนรับ)' },
+        { key: 'LOAN',   label: 'LOAN (เงินกู้)' },
+      ],
+      filterFn: (r, k) => {
+        const et = String(r.EXPENSE_TYPE || r.expense_type || '').trim();
+        if (k === 'Manual') return et === 'Manual' || et === 'Salary' || et === '';
+        return et === k;
+      },
+      emptyRow: {
+        DATE: todayISO, PAYMENT_DATE: todayISO, EXPENSE_TYPE: 'Manual',
+        DESCRIPTION: '', JOB_NO: '', PROJECT_NAME: '',
+        AMOUNT: 0, Bank_AC: '', STATUS: 'PLANNED', CATEGORY: '', IS_ACCRUED: '', NOTE: '',
+      },
+      tableMaxHeight: 'min(480px, calc(100vh - 400px))',
+      columns: [
+        { key: 'DATE',          label: 'วันที่บันทึก', type: 'date', width: 100 },
+        { key: 'PAYMENT_DATE',  label: 'วันที่จ่าย', type: 'date', width: 100 },
+        // ★ ต้องมี width — ตาราง .tbl-tight เป็น table-layout:fixed คอลัมน์ที่ไม่กำหนดความกว้างได้ "ที่เหลือ"
+        //   จอแคบ (คอลัมน์อื่นรวมเกินจอ) = เหลือ 0 แล้วชื่อรายการหายทั้งคอลัมน์ · JOB_NO ไม่โชว์ในตาราง
+        //   (BIGDREAM ไม่มีหน้าโครงการ — ยังแก้ได้ในหน้าต่างรายละเอียด)
+        { key: 'DESCRIPTION',   label: 'รายการ', width: 260, render: r => <div><div style={{ fontWeight: 500 }}>{r.DESCRIPTION || r.label}</div>{r.NOTE && <div className="muted" style={{ fontSize: 11.5 }}>{r.NOTE}</div>}</div> },
+        { key: 'EXPENSE_TYPE',  label: 'ต้นทาง', width: 100, render: r => {
+          const et = String(r.EXPENSE_TYPE || r.expense_type || '').trim();
+          const cfg = et === 'AP' ? ['#d97706','AP · BD']
+            : et === 'AR' ? ['#0891b2','AR · BD']
+            : et === 'BANK_RECON' ? ['#2e8b4a','STM']
+            : et === 'LOAN' ? ['#7c3aed','LOAN']
+            : et === 'Salary' ? ['#059669','Salary']
+            : ['#64748b','Manual'];
+          return <span style={{ display:'inline-block', padding:'1px 7px', borderRadius:4, fontSize:11, fontWeight:700, background: cfg[0]+'22', color: cfg[0], border:'1px solid '+cfg[0]+'55' }}>{cfg[1]}</span>;
+        }},
+        { key: 'CATEGORY',      label: 'หมวด', width: 150, render: r => {
+          const n = cfCatValid(r.CATEGORY);
+          if (n) return <Badge kind="b-gray" dot={false}>{n} · {cfCatLabel(n)}</Badge>;
+          return r.CATEGORY ? <Badge kind="b-gray" dot={false}>{r.CATEGORY}</Badge> : <span className="muted" title="ยังไม่ได้เลือกหมวด — Bank Daily จัดหมวดจากชื่อรายการให้เอง">อัตโนมัติ</span>;
+        }},
+        { key: 'AMOUNT',        label: 'จำนวนเงิน', align: 'right', width: 135, render: r => {
+          const v = Number(r.AMOUNT || r.amount || 0);
+          return <span style={{ color: v < 0 ? 'var(--bad)' : 'var(--good)', fontWeight: 700 }}>{v > 0 ? '+' : ''}{fmtNum(v, 0)}</span>;
+        }},
+        { key: 'STATUS',        label: 'สถานะ', width: 90, render: r => {
+          const s = r.STATUS || r.status || '';
+          const kind = s === 'DONE' ? 'b-green' : s === 'CANCELED' ? 'b-red' : s === 'ACTUAL' ? 'b-blue' : 'b-amber';
+          return <Badge kind={kind} dot={false}>{s || '—'}</Badge>;
+        }},
+      ],
+      modalFields: [
+        { type: 'section', label: 'ข้อมูลประมาณการ (Planned)', icon: 'forecast' },
+        { key: 'DATE',          label: 'DATE — วันที่บันทึก',     type: 'date' },
+        { key: 'PAYMENT_DATE',  label: 'PAYMENT_DATE — วันที่คาดว่าจ่าย', type: 'date',
+            hint: 'Bank Daily โชว์เฉพาะรายการที่วันที่นี้ ≥ วันนี้' },
+        { key: 'DESCRIPTION',   label: 'DESCRIPTION — รายการ',    type: 'text', full: true },
+        { key: 'JOB_NO',        label: 'JOB_NO — รหัสโครงการ',    type: 'text' },
+        { key: 'PROJECT_NAME',  label: 'PROJECT_NAME — ชื่อโครงการ', type: 'text', full: true },
+        { key: 'AMOUNT',        label: 'AMOUNT (บาท) · ติดลบ = ออก', type: 'number' },
+        { key: 'Bank_AC',       label: 'Bank_AC — เลขที่บัญชี',   type: 'select',
+            options: bankOptions,
+            hint: bankOptions.length > 1 ? `เลือกจาก ${bankOptions.length - 1} บัญชีในระบบ` : 'ยังไม่มีบัญชีในระบบ — เพิ่มที่หน้า "บันทึกยอดธนาคาร" → แท็บ DATA BANK ก่อน' },
+        { key: 'EXPENSE_TYPE',  label: 'EXPENSE_TYPE',
+            type: 'select',
+            options: [
+              { value: 'Manual', label: 'Manual — ทั่วไป' },
+              { value: 'LOAN',   label: 'LOAN — เงินกู้' },
+              { value: 'Salary', label: 'Salary — เงินเดือน' },
+              // AP/AR สร้างจาก Bank Daily (ผูกใบเจ้าหนี้/ใบแจ้งหนี้ด้วย REF_DOC) — ใส่ไว้ให้แก้แถวเดิมแล้วค่าไม่หาย
+              { value: 'AP',     label: 'AP — แผนจ่ายเจ้าหนี้ (จาก Bank Daily)' },
+              { value: 'AR',     label: 'AR — แผนรับเงิน (จาก Bank Daily)' },
+            ],
+            hint: 'LOAN = ใช้ในส่วน inflow ของ cashflow' },
+        { key: 'CATEGORY',      label: 'CATEGORY (หมวด CF)',
+            type: 'select',
+            options: catOptions },
+
+        { type: 'section', label: 'STATUS lifecycle', icon: 'check' },
+        { key: 'STATUS',        label: 'สถานะรายการ',
+            type: 'select',
+            options: [
+              { value: 'PLANNED',  label: '1️⃣ PLANNED — ประมาณการ (ยังไม่เกิด)' },
+              { value: 'ACTUAL',   label: '2️⃣ ACTUAL — เห็นใน statement แล้ว' },
+              { value: 'BOOKED',   label: '3️⃣ BOOKED — บัญชีลงระบบแล้ว' },
+              { value: 'CANCELED', label: '❌ CANCELED — ยกเลิก' },
+            ],
+            hint: 'PLANNED → ACTUAL (เมื่อเห็นในแบงค์) → BOOKED (เมื่อบัญชีลงระบบ)' },
+
+        { type: 'section', label: 'ยอดที่เกิดขึ้นจริง (ACTUAL)', icon: 'coin' },
+        { key: 'ACTUAL_AMOUNT', label: 'ACTUAL_AMOUNT — ยอดจริงที่เห็น', type: 'number',
+            hint: 'กรอกเมื่อสถานะ ≥ ACTUAL — ใช้ค่าจริงตามที่ตัด statement' },
+        { key: 'ACTUAL_DATE',   label: 'ACTUAL_DATE — วันที่ตัดจริง', type: 'date',
+            hint: 'วันที่ statement แสดงรายการนี้' },
+
+        { type: 'section', label: 'การลงบัญชี (BOOKED)', icon: 'invoice' },
+        { key: 'REF_DOC',       label: 'REF_DOC — เลข JV/PV/AP', type: 'text',
+            placeholder: 'เช่น JV-2026-002', hint: 'แผนจ่าย AP / แผนรับ AR ใช้ช่องนี้ผูกกับใบจริง — อย่าแก้ถ้าไม่แน่ใจ' },
+        { key: 'BOOKED_AT',     label: 'BOOKED_AT — วันที่บัญชีลง', type: 'date' },
+
+        { type: 'section', label: 'อื่นๆ', icon: 'edit' },
+        { key: 'IS_ACCRUED',    label: 'IS_ACCRUED', type: 'text' },
+        { key: 'NOTE',          label: 'NOTE', type: 'textarea', full: true },
+      ],
+      summary: (rows) => {
+        const inflow  = rows.filter(r => Number(r.AMOUNT||r.amount||0) > 0).reduce((s, r) => s + Number(r.AMOUNT||r.amount||0), 0);
+        const outflow = rows.filter(r => Number(r.AMOUNT||r.amount||0) < 0).reduce((s, r) => s + Number(r.AMOUNT||r.amount||0), 0);
+        return [
+          { label: 'จำนวนรายการ', value: rows.length, unit: ' รายการ', digits: 0, icon: 'forecast', accent: 'var(--brand-500)' },
+          { label: 'เงินเข้ารวม',  value: inflow,  accent: 'var(--good)', icon: 'arrow_down' },
+          { label: 'เงินออกรวม',   value: Math.abs(outflow), accent: 'var(--bad)',  icon: 'arrow_up' },
+          { label: 'สุทธิ',         value: inflow + outflow, accent: (inflow + outflow) >= 0 ? 'var(--good)' : 'var(--bad)', icon: 'coin' },
+        ];
+      },
+    }} />
+  );
+}
+
 function DataBankPage({ data, setData, toast }) {
   return (
     <DataCrudPage data={data} setData={setData} toast={toast} config={{
@@ -5260,4 +5846,4 @@ function DataPayablePage({ data, setData, toast }) {
   );
 }
 
-Object.assign(window, { DataBankPage, DataPVPage, DataPayablePage });
+Object.assign(window, { ForecastEntriesPage, DataBankPage, DataPVPage, DataPayablePage });

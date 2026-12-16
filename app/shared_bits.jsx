@@ -8,7 +8,8 @@
 //  จาก page_home.jsx      → hpBankName, hpBankAcNo, HP_BANK_LOGO_DIR, HP_BANKS,
 //                            hpBankBrand, HpBankLogo
 //  จาก page_cashflow.jsx  → cfPvCatKey, cfVendorCat (+ cache), categorizePayable,
-//                            resolvePvCategory, categorizeForecastEntry, buildPaidVchnoSet
+//                            resolvePvCategory, categorizeForecastEntry, buildPaidVchnoSet,
+//                            toISODate, inMonth (ท้ายไฟล์ · 2026-12-15)
 //
 //  ใช้โดย: page_bank_diary.jsx · page_data_extras.jsx · page_daily_balance.jsx
 // ---------------------------------------------------------------------------
@@ -173,4 +174,25 @@ function buildPaidVchnoSet(pvVouchers) {
   const set = new Set();
   (pvVouchers || []).forEach(pv => pvSettledDocs(pv).forEach(d => set.add(d)));
   return set;
+}
+
+// ── วันที่ (จาก page_cashflow.jsx · 2026-12-15) — ใช้โดยหน้าต่าง "ก็อปประมาณการ" ในหน้าประมาณการรายจ่าย
+//   (page_data_extras.jsx → CfCopyForecastModal) · คงโค้ดเดิมของ BIO เป๊ะ
+function toISODate(v) {
+  if (!v) return '';
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);   // already ISO
+  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);  // DD/MM/YYYY (Thai)
+  if (m) {
+    let [, dd, mm, yyyy] = m;
+    if (Number(yyyy) > 2400) yyyy = String(Number(yyyy) - 543);  // พ.ศ. → ค.ศ.
+    return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+  }
+  return s;
+}
+function inMonth(dateISO, year, month) {
+  const iso = toISODate(dateISO);
+  if (!iso) return false;
+  const [y, m] = iso.split('-').map(Number);
+  return y === year && m === month;
 }

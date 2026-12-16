@@ -1080,9 +1080,11 @@ function BDOverdueChecksModal({ acctLabel, checks, canEdit, onSetStatus, onClose
         </div>
         <div style={{ padding:'12px 18px', borderTop:'1px solid #f0f4f8', display:'flex', justifyContent:'space-between', alignItems:'center', gap:10 }}>
           <span style={{ fontSize:11, color:'#94a3b8' }}>{editable ? 'กด "✓ ขึ้นเงินแล้ว" เพื่อตัดออก (บันทึก+ซิงค์ขึ้นชีต)' : 'ลงวันที่ก่อนยอดยกมา · ไม่ได้หักจากยอดในการ์ด'}</span>
-          <button onClick={() => { onClose(); location.hash = 'checks'; }}
-            style={{ background:'#fff', color:'#4338ca', border:'1px solid #c7d2fe', borderRadius:8, padding:'8px 14px', fontSize:12, fontWeight:600, cursor:'pointer', fontFamily:'inherit', whiteSpace:'nowrap' }}>
-            จัดการเช็คทั้งหมด →
+          {/* ★ BIGDREAM: ตัดปุ่ม "จัดการเช็คทั้งหมด →" (location.hash='checks') ทิ้ง — ไม่มีหน้า #checks
+               (ถูกตัดตอน fork จาก BIO) กดแล้วเคยค้างอยู่หน้าที่ไม่มีจริง */}
+          <button onClick={onClose}
+            style={{ background:'#fff', color:'#475569', border:'1px solid #e2e8f0', borderRadius:8, padding:'8px 14px', fontSize:12, fontWeight:600, cursor:'pointer', fontFamily:'inherit', whiteSpace:'nowrap' }}>
+            ปิด
           </button>
         </div>
       </div>

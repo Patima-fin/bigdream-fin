@@ -35,7 +35,7 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
 // ใช้ร่วมกัน 3 ที่: (ก) เมนู sidebar (ข) ตัวช้อยส์ "เลือกหน้าที่เข้าถึงได้" รายคน
 // ในหน้า Users (ค) ลำดับ fallback ตอน redirect. เพิ่มหน้าใหม่ → เพิ่มที่นี่ที่เดียว
 // (แล้วต่อ route + case ใน App ตามปกติ) ไม่งั้นหน้าใหม่จะไม่โผล่ในตัวเลือกสิทธิ์.
-// ★ BIGDREAM = 10 หน้า (BIO มี 30+ · ที่เหลือถูกตัดออกทั้งไฟล์ ดู index.html)
+// ★ BIGDREAM = 12 หน้า (BIO มี 30+ · ที่เหลือถูกตัดออกทั้งไฟล์ ดู index.html)
 //   `data_bank` (DATA BANK · บัญชีธนาคาร) ไม่อยู่ในเมนูแล้ว — ย้ายไปเป็น "แท็บ"
 //   ในหน้า `daily_balance` (บันทึกยอดธนาคาร) ตามที่ตกลงไว้
 const PAGE_GROUPS = [
@@ -51,6 +51,8 @@ const PAGE_GROUPS = [
   ] },
   { key: 'manage', label: 'จัดการข้อมูล', items: [
     ['invoices',      'ลูกหนี้คงค้าง',           'invoice'],
+    // 2026-12-15 ยกกลับจาก BIO — Bank Daily โชว์ประมาณการเฉพาะวันนี้เป็นต้นไป รายการที่วันผ่านไปแล้วไม่มีที่ให้ลบ
+    ['data_forecast', 'ประมาณการรายจ่าย',        'forecast'],
     ['data_pv',       'ใบสำคัญจ่าย',             'money'],
     ['data_payable',  'เจ้าหนี้คงค้าง',           'arrow_up'],
     ['daily_balance', 'บันทึกยอดธนาคาร',         'bank'],
@@ -145,6 +147,10 @@ window.WTPAuth = {
   },
   hasCustomPages() { return !!_getCustomPages(); },
   canViewPage(route) {
+    // ★ หน้าที่ไม่มีอยู่จริง (ถูกตัดออกตอน fork จาก BIO · ลิงก์/บุ๊กมาร์กเก่า #checks #budget …) = เข้าไม่ได้
+    //   ไม่งั้น role ที่ pages:'*' (manager/staff/owner) ผ่านด่านนี้ → route guard ไม่พาออก → ค้างอยู่หน้าที่ไม่มีจริง
+    //   (เคยจอขาวทั้งแอป เพราะ Topbar หา routes.daily ไม่เจอ · รีเฟรชก็ไม่หาย เพราะ hash ยังค้าง)
+    if (!PAGE_KEY_SET.has(route)) return false;
     const p = _getPerms(_getRole());
     // ★ พื้นบังคับ: หน้ากลุ่ม "ระบบ" ต้องเป็น manager เสมอ — รายการที่เลือกเองข้ามข้อนี้ไม่ได้
     if (MANAGER_ONLY_PAGES.has(route) && p.canManageUsers !== true) return false;
@@ -546,7 +552,7 @@ function App() {
   }, [data.receipts, data.invoices]);
 
   aEffect(() => {
-    const onHash = () => setRoute(window.location.hash.replace(/^#/, '') || 'daily');
+    const onHash = () => setRoute(window.location.hash.replace(/^#/, '') || 'cashflow_present');   // BIGDREAM ไม่มีหน้า 'daily'
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -660,6 +666,7 @@ function App() {
     receipts:      { label: 'ประวัติรับเงิน',         title: 'Receipts History', icon: 'receivables' },
     cf_coding:     { label: 'งบกระทบยอดกระแสเงินสด', title: 'Cash Flow Reconciliation', icon: 'chart' },
     invoices:      { label: 'ลูกหนี้คงค้าง',          title: 'Invoices',         icon: 'invoice' },
+    data_forecast: { label: 'ประมาณการรายจ่าย',      title: 'Forecast Entries', icon: 'forecast' },
     data_pv:       { label: 'ใบสำคัญจ่าย',            title: 'Payment Vouchers', icon: 'money' },
     data_payable:  { label: 'เจ้าหนี้คงค้าง',          title: 'เจ้าหนี้คงค้าง · AP Outstanding', icon: 'invoice' },
     daily_balance: { label: 'บันทึกยอดธนาคาร',       title: 'บันทึกยอดธนาคารรายวัน', icon: 'bank' },
@@ -675,6 +682,7 @@ function App() {
     case 'receipts':       page = <ReceiptsPage data={data} />; break;
     case 'cf_coding':      page = <CfCodingPage data={data} setData={setData} toast={pushToast} />; break;
     case 'invoices':       page = <InvoicesPage data={data} setData={setData} toast={pushToast} />; break;
+    case 'data_forecast':  page = <ForecastEntriesPage data={data} setData={setData} toast={pushToast} />; break;
     case 'data_pv':        page = <DataPVPage data={data} setData={setData} toast={pushToast} />; break;
     case 'data_payable':   page = <DataPayablePage data={data} setData={setData} toast={pushToast} />; break;
     // DATA BANK ไม่มี route ของตัวเองแล้ว — เป็นแท็บใน DailyBalancePage
@@ -1022,7 +1030,7 @@ function PresentModeToggle() {
 }
 
 function Topbar({ route, routes, data, onReset, onMenuClick }) {
-  const r = routes[route] || routes.daily;
+  const r = routes[route] || routes.cashflow_present;   // ★ BIGDREAM ไม่มี routes.daily → r.label พังทั้งแอป (จอขาว)
   const today = new Date().toLocaleDateString('th-TH-u-ca-gregory', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
   const isPresentation = ['daily', 'warroom1', 'warroom2', 'cashflow', 'cashflow_present', 'pnl', 'balance_sheet', 'projects', 'budget', 'investor'].includes(route);
   return (
