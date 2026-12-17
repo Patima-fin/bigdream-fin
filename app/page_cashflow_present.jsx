@@ -14,6 +14,11 @@
  *  ★ ข้อมูล "ส่วนกลาง" sync ผ่าน Supabase (ตาราง cashflowPresent, 1 แถว id='current') → ทุกคน/ผู้บริหาร
  *    เห็นชุดเดียวกัน · localStorage `bdh-cfpresent-v1` = cache ต่อเครื่อง · `bdh-cfp-ed-ui` = แท็บ/ช่วงที่เลือก
  *  ★ summary (งบสรุป) / catMap / acctTypes ที่หน้าเดิมเคยใช้ยังเก็บอยู่ในแถวข้อมูล (หน้าใหม่ไม่ได้ใช้แสดง — ไม่ลบทิ้ง)
+ *  ★ ปุ่ม "สไลด์นำเสนอ" (2026-12-17 · ยกจาก Water POG ซึ่งทำตามปุ่ม "โหมดนำเสนอ" ของ Benya · ผู้ใช้ "ทำให้ BIO และบิ๊กดรีมด้วย")
+ *    → cf_deck.js (CfDeck.open) อ่านตัวเลขผ่าน window.CfpEd · ปุ่มเดิม "นำเสนอ" (เต็มจอ + ไฮไลต์) เปลี่ยนชื่อเป็น "เต็มจอ" แบบ Benya
+ *  ★ แท็บงบกระแสเงินสด (+ Excel + สไลด์) จับกลุ่มตาม "กลุ่มในงบ" ของผังหมวด เรียงตามลำดับในผัง (2026-12-17 · POG จับกลุ่มตาม
+ *    เลขรหัส 5 หลัก แต่เว็บนี้ไม่มีเลขรหัส → ผู้ใช้เลือกแบบนี้) — cfpStmtGroups อ่านจากงบสรุป (stored.summary) ที่หน้า
+ *    #cf_coding ส่งมาพร้อมรายการ · t.grp ใส่ใน cfpToEd · หมวดที่ไม่อยู่ในงบสรุป = แถวของตัวเอง ต่อท้ายกลุ่มในผัง
  * ===================================================================== */
 (function () {
   const { useState, useEffect, useMemo, useRef } = React;
@@ -327,6 +332,7 @@
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     'rotate-ccw': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
     'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    presentation: '<path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/>',
   };
   function edIco(n) { return '<svg class="ed-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ED_ICONS[n] || '') + '</svg>'; }
   // ค่าใช้จ่ายพนักงาน (KPI) — ★ POG: "ค่าจ้างเหมา…" = ค่าผู้รับเหมาติดตั้ง ไม่ใช่เงินเดือน → ไม่นับ
@@ -342,8 +348,29 @@
    *     รายการทุกชนิด (รวมโอนระหว่างบัญชี เพราะกระทบเงินในบัญชีจริง) = วิธีเดียวกับยอดรายบัญชีของหน้าเดิม
    *     (cfpBuildModel.accountInfo) · ไฟล์ STM ไม่มีชีตยอดรายเดือนแบบ POG
    *   ★ BIO: เดือน = ปี-เดือนจากวันที่จริงของรายการ (ข้อมูลข้ามปีได้) · ไม่มีรหัสค่าใช้จ่าย → hasMne=false (ซ่อนคอลัมน์ "รหัส") */
-  function cfpToEd(stm, fullNoByTail) {
+  /* ★ BIGDREAM: "กลุ่มในงบ" ของแต่ละหมวด = งบสรุปที่หน้า #cf_coding ส่งมา (stored.summary · cfpParseSummary)
+       งบสรุปนั้นสร้างจากผังหมวดทั้งผัง (ทุกหมวด ไม่ใช่แค่หมวดที่มียอด) เรียงตามลำดับในผัง → ใช้เป็นทั้งกลุ่มและลำดับ
+       · cat = หมวด → กลุ่ม · order = กลุ่ม → ลำดับ · catOrd = หมวด → ลำดับ
+       · อ่านถึงบรรทัด "เงินสดสุทธิ เพิ่มขึ้น (ลดลง)" เท่านั้น — ต่อจากนั้นเป็นบล็อกตรวจ (โอน / ยังไม่ลงหมวด) ไม่ใช่หมวดจริง
+       · ไม่มีงบสรุป (อัปไฟล์ STM อย่างเดียว) → {} ทุกหมวดเป็นแถวของตัวเอง = หน้าตาเดิม */
+  function cfpStmtGroups(summary) {
+    const cat = {}, order = {}, catOrd = {};
+    const rows = (summary && Array.isArray(summary.rows)) ? summary.rows : [];
+    let g = null, n = 0;
+    for (const r of rows) {
+      const l = String((r && r.label) || '').trim();
+      if (!l) continue;
+      if (/เพิ่มขึ้น.*ลดลง.*สุทธิ|สุทธิ.*เพิ่มขึ้น/.test(l)) break;
+      if (r.type === 'section') { g = null; continue; }
+      if (r.type === 'group') { g = /^[—-]/.test(l) ? null : l; if (g && order[g] == null) order[g] = n++; continue; }
+      if (r.type === 'leaf' && g && cat[l] == null) { cat[l] = g; catOrd[l] = n++; }
+    }
+    return { cat, order, catOrd };
+  }
+
+  function cfpToEd(stm, fullNoByTail, summary) {
     const txns = cfpFixEraTxns(Array.isArray(stm && stm.txns) ? stm.txns : []);
+    const SG = cfpStmtGroups(summary);   // ★ BIGDREAM: กลุ่มในงบ (t.grp)
     const ACT = { op: 'operating', inv: 'investing', fin: 'financing' };
     const ACT_TH = { op: 'กิจกรรมดำเนินงาน', inv: 'กิจกรรมลงทุน', fin: 'กิจกรรมจัดหาเงิน', transfer: 'โอนระหว่างบัญชี', other: 'อื่น ๆ' };
     const mkOf = iso => /^\d{4}-\d{2}/.test(String(iso || '')) ? String(iso).slice(0, 4) + '.' + String(iso).slice(5, 7) : '';
@@ -402,7 +429,7 @@
         category: t.category || '(ไม่ระบุหมวด)', activityKey: ACT[t.actKey] || 'other', activity: ACT_TH[t.actKey] || ACT_TH.other,
         isTransfer: t.actKey === 'transfer',
         accountKey: k, bank: sp.bank, accountNo: sp.no, accountNick: sp.nick,
-        ref: t.docNo || '', mne: '', code: '', note: t.note || '', payee: '', status: '',
+        ref: t.docNo || '', mne: '', code: '', grp: SG.cat[t.category] || '', note: t.note || '', payee: '', status: '',
         balance: r2(run[k]),
       });
     });
@@ -410,7 +437,8 @@
       key, accounts: Object.keys(accounts).filter(k => accounts[k].months[key]).map(k => Object.assign({ accountKey: k }, accounts[k].months[key])),
     }));
     // hasBalances = มียอดต้นงวดรายบัญชีจากไฟล์ (การ์ดเงินสดใช้ได้จริง — ไม่มี = ยอดบัญชีเป็นแค่ผลรวมรายการ ไม่ใช่ยอดจริง)
-    return { company: 'BIGDREAM', transactions, accounts, months, hasMne: transactions.some(t => t.mne), hasBalances: Object.keys(openBy).length > 0 };
+    return { company: 'BIGDREAM', transactions, accounts, months, hasMne: transactions.some(t => t.mne), hasBalances: Object.keys(openBy).length > 0,
+      stmtGroups: SG };   // ★ BIGDREAM: กลุ่มในงบ + ลำดับในผัง (edStmtModel)
   }
 
   /* โหลด Chart.js ตอนเปิดหน้านี้ครั้งแรก (หน้าอื่นไม่ต้องโหลด) — เวอร์ชันเดียวกับเว็บ Benya */
@@ -808,7 +836,8 @@ function edRenderDashboard(){
             <option value="landscape" ${d.pdfOrient!=='portrait'?'selected':''}>📄 แนวนอน (หลายหน้า)</option>
             <option value="portrait" ${d.pdfOrient==='portrait'?'selected':''}>📐 แนวตั้ง</option>
           </select>
-          <button class="btn ghost btn sm ed-hide-present" onclick="CfpEd.edTogglePresent()" title="โหมดนำเสนอเต็มจอ + ไฮไลต์ตามเมาส์ (กด Esc เพื่อออก)">${edIco("monitor")}นำเสนอ</button>
+          ${window.CfDeck ? `<button class="btn ed-hide-present" onclick="CfDeck.open()" title="สไลด์เต็มจอ: แผงซ้ายสรุปยอด + หัวข้อ · กด ← → เปลี่ยนหน้า · คลิกตัวเลขดูรายละเอียด · บันทึกเป็น PDF ได้">${edIco("presentation")}สไลด์นำเสนอ</button>` : ""}
+          <button class="btn ghost btn sm ed-hide-present" onclick="CfpEd.edTogglePresent()" title="หน้าเว็บเต็มจอ + ไฮไลต์ตามเมาส์ (ใช้กับโน้ตผู้นำเสนอ / แคสหน้าจอ) · กด Esc เพื่อออก">${edIco("monitor")}เต็มจอ</button>
           <button class="btn ghost btn sm ed-hide-present" onclick="CfpEd.edPrint()" title="พิมพ์เฉพาะหัวข้อที่เปิดอยู่">${edIco("printer")}พิมพ์ PDF</button>
           <button class="btn ghost btn sm ed-hide-present" onclick="CfpEd.edExportFullPDF()" title="รวมทั้ง 5 หัวข้อเป็น PDF ไฟล์เดียว">${edIco("file-text")}ทั้งรายงาน</button>
           ${canEditExec ? `
@@ -2263,18 +2292,30 @@ function edStmtPalette(){
    filterAcct: "all" = รวมทุกบัญชี · accountKey = เฉพาะบัญชีนั้น */
 const ED_STMT_ACT_LABEL = { operating:"กระแสเงินสดจากกิจกรรมดำเนินงาน", investing:"กระแสเงินสดจากกิจกรรมลงทุน", financing:"กระแสเงินสดจากกิจกรรมจัดหาเงิน", other:"อื่น ๆ" };
 const ED_STMT_ACT_SHORT = { operating:"กิจกรรมดำเนินงาน", investing:"กิจกรรมลงทุน", financing:"กิจกรรมจัดหาเงิน", other:"อื่น ๆ" };
+/* ★ BIGDREAM: แถวงบ = "กลุ่มในงบ" ของผังหมวด (หน้า #cf_coding) เรียงตามลำดับในผัง (ผู้ใช้เลือก 2026-12-17 ·
+   POG จับกลุ่มตามเลขรหัส 5 หลัก แต่เว็บนี้ไม่มีเลขรหัส) เช่น "ค่าใช้จ่ายเกี่ยวกับเครื่อง BA" รวมหมวดข้างใน · หมวดย่อยอยู่ใน
+   row.subs (หน้าจอ: คลิกชื่อกลุ่ม = คลี่ดู) · กลุ่มของรายการ = t.grp (cfpToEd ← งบสรุป) · หมวดที่ไม่อยู่ในงบสรุป
+   → key "~ชื่อหมวด" แสดงเป็นชื่อหมวดเอง ต่อท้ายกลุ่มในผัง · ใช้ร่วมกัน: หน้าจอ · Excel · สไลด์นำเสนอ (cf_deck.js)
+   — ยอดรวมทุกระดับเท่าเดิม เปลี่ยนแค่การจับกลุ่ม/ลำดับ */
+function edStmtGrpKey(t){ return t.grp || ("~" + t.category); }
+function edStmtGrpName(data, key){ return key ? (key[0] === "~" ? key.slice(1) : key) : ""; }
+function edStmtGrpLabel(data, key){ return edStmtGrpName(data, key); }
+const edStmtOrd = (map, k) => (map && map[k] != null ? map[k] : Infinity);   // ไม่อยู่ในผัง = ท้ายสุด
 function edStmtModel(data, monthFilter, filterAcct){
   const months = edScopeMonthKeys(data, monthFilter);
   const acct = filterAcct || "all";
-  const cats = {};   // catKey → { in:[m], out:[m] }
+  const cats = {};   // กลุ่ม|กิจกรรม → { key, cat, ord, in:[m], out:[m], subs:{หมวด → {cat, ord, in, out}} }
+  const SG = data.stmtGroups || {};   // ★ BIGDREAM: ลำดับในผังหมวด (cfpStmtGroups)
+  const zeros = () => Array(months.length).fill(0);
   for(const t of data.transactions){
     if(acct!=="all" && t.accountKey!==acct) continue;
     if(edIsTransfer(t)) continue;  // ★ ตัด "เงินโอนระหว่างบัญชี" ออก (ทำให้ยอดรับ/จ่ายเกินจริง)
-    const k = t.category + "|" + t.activityKey;
-    if(!cats[k]) cats[k] = { cat:t.category, act:t.activityKey, code:t.code || "", in:Array(months.length).fill(0), out:Array(months.length).fill(0) };
-    if(t.code && (!cats[k].code || t.code < cats[k].code)) cats[k].code = t.code;
+    const g = edStmtGrpKey(t);
+    const k = g + "|" + t.activityKey;
+    if(!cats[k]) cats[k] = { key:g, cat:edStmtGrpName(data, g), act:t.activityKey, code:"", ord:edStmtOrd(SG.order, g), in:zeros(), out:zeros(), subs:{} };
+    const s = cats[k].subs[t.category] || (cats[k].subs[t.category] = { cat:t.category, code:"", ord:edStmtOrd(SG.catOrd, t.category), in:zeros(), out:zeros() });
     const mi = months.indexOf(t.month);
-    if(mi>=0){ cats[k].in[mi] += t.in; cats[k].out[mi] += t.out; }
+    if(mi>=0){ cats[k].in[mi] += t.in; cats[k].out[mi] += t.out; s.in[mi] += t.in; s.out[mi] += t.out; }
   }
   const groups = { operating:[], investing:[], financing:[], other:[] };
   for(const k in cats) groups[cats[k].act].push(cats[k]);
@@ -2296,18 +2337,25 @@ function edStmtModel(data, monthFilter, filterAcct){
     const dg = String(c.code || "").replace(/\D/g, "")[0];   // ★ POG: เลขหน้ารหัส 1/3/5 = รับ · 2/4/6 = จ่าย
     if(dg && dg !== "0") return "135".indexOf(dg) >= 0 ? "in" : "out";
     const n = c.cat || "";
-    if(/^\s*(รายรับ|รายได้|เงินสดรับ|เงินรับ)/.test(n)) return "in";
+    if(/^\s*(รายรับ|รายได้|เงินสดรับ|เงินรับ|เงินกู้รับ)/.test(n)) return "in";   // ★ BIGDREAM: + "เงินกู้รับเข้า" (กลุ่มในผัง)
     if(/^\s*(รายจ่าย|ค่าใช้จ่าย|เงินสดจ่าย|เงินจ่าย)/.test(n)) return "out";
     return sumArr(catNet(c)) >= 0 ? "in" : "out";
   };
-  const toRows = (list, sub) => list.map(c => { const net = catNet(c); net.forEach((v,i) => sub[i] += v); return { cat:c.cat, net, total:sumArr(net) }; });
+  // แถวกลุ่ม: cat = name = ชื่อกลุ่ม (ไม่มีเลขรหัส · code = "") · subs = หมวดย่อยเรียงตามลำดับในผัง
+  const toRows = (list, sub) => list.map(c => {
+    const net = catNet(c); net.forEach((v,i) => sub[i] += v);
+    const subs = Object.values(c.subs).filter(s => nonZero(catNet(s)))
+      .map(s => { const n = catNet(s); return { cat:s.cat, code:"", ord:s.ord, net:n, total:sumArr(n) }; })
+      .sort((a,b) => (a.ord - b.ord) || Math.abs(b.total) - Math.abs(a.total));   // Infinity − Infinity = NaN → เทียบยอดต่อ
+    return { key:c.key, code:c.code, name:edStmtGrpName(data, c.key), cat:edStmtGrpLabel(data, c.key), net, total:sumArr(net), subs };
+  });
+  // เรียง: ตามลำดับในผังหมวด → หมวดที่ไม่อยู่ในผังต่อท้าย (รับ: มาก→น้อย · จ่าย: ติดลบมากสุดก่อน)
+  const byCode = dirSign => (a,b) => (a.ord - b.ord) || dirSign * (sumArr(catNet(b)) - sumArr(catNet(a)));
   const sections = [];
   for(const act of ["operating","investing","financing","other"]){
     if(!groups[act].length) continue;
-    const inCats = groups[act].filter(c => stmtSide(c)==="in" && nonZero(catNet(c)))
-      .sort((a,b) => sumArr(catNet(b)) - sumArr(catNet(a)));
-    const outCats = groups[act].filter(c => stmtSide(c)==="out" && nonZero(catNet(c)))
-      .sort((a,b) => sumArr(catNet(a)) - sumArr(catNet(b)));   // ติดลบมากสุดก่อน
+    const inCats = groups[act].filter(c => stmtSide(c)==="in" && nonZero(catNet(c))).sort(byCode(1));
+    const outCats = groups[act].filter(c => stmtSide(c)==="out" && nonZero(catNet(c))).sort(byCode(-1));
     const inSub = Array(months.length).fill(0), outSub = Array(months.length).fill(0);
     const inRows = toRows(inCats, inSub), outRows = toRows(outCats, outSub);
     const netByMonth = inSub.map((v,i) => v + outSub[i]);
@@ -2330,7 +2378,7 @@ function edRenderStmt(){
   let html = `
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px" data-pdf-hide="1">
-        <h3 style="margin:0">งบกระแสเงินสด — รายเดือน <span style="font-size:11px;font-weight:500;color:var(--ink-3)">· คลิกชื่อหมวด = คลี่รายการ · คลิกตัวเลข = ดูป๊อปอัพ</span></h3>
+        <h3 style="margin:0">งบกระแสเงินสด — รายเดือน <span style="font-size:11px;font-weight:500;color:var(--ink-3)">· จับกลุ่มตามกลุ่มในงบ · คลิกชื่อกลุ่ม = คลี่หมวดย่อย/รายการ · คลิกตัวเลข = ดูป๊อปอัพ</span></h3>
         <div style="display:flex;gap:8px;align-items:center">
           ${edTallBtn(d)}
           <button class="btn ghost btn sm" onclick="CfpEd.edExportStmtXlsx()" title="ส่งออกงบกระแสเงินสดเป็น Excel ตามช่วงเวลาและบัญชีที่เลือก">Export Excel</button>
@@ -2343,7 +2391,7 @@ function edRenderStmt(){
         <h3 style="margin:0;color:${C.actText}">งบกระแสเงินสด — รายเดือน${filterAcct!=="all"?` · ${esc((d.data.accounts[filterAcct]&&d.data.accounts[filterAcct].bank)||'')} ${esc((d.data.accounts[filterAcct]&&d.data.accounts[filterAcct].no)||'')}`:" · รวมทุกบัญชี"}</h3>
       </div>
       <div class="table-wrap" style="${edTallStyle(d)}"><table>
-        <thead><tr><th>หมวด</th>${months.map(m=>`<th style="text-align:right">${esc(m)}</th>`).join("")}<th style="text-align:right;background:${C.openTotalBg}">รวม</th></tr></thead>
+        <thead><tr><th>กลุ่ม</th>${months.map(m=>`<th style="text-align:right">${esc(m)}</th>`).join("")}<th style="text-align:right;background:${C.openTotalBg}">รวม</th></tr></thead>
         <tbody>
           <tr style="background:${C.openBg};font-weight:700;cursor:pointer" title="คลิกดูยอดเปิดต้นงวดต่อบัญชี" onclick="CfpEd.edDrillOpenClose('opening')"><td>เงินสดต้นงวด</td>
             ${openings.map((v,i)=>`<td style="text-align:right" onclick="event.stopPropagation();CfpEd.edDrillOpenCloseMonth('opening','${months[i]}')">${edFmt(v)}</td>`).join("")}
@@ -2357,6 +2405,25 @@ function edRenderStmt(){
 
   const STMT_RED = "#fb5e6d";                                   // ★ สีแดงสำหรับยอดติดลบ
   const stmtClr = v => (Number(v) < -0.005 ? STMT_RED : ED_COLORS.in);  // ★ ติดลบ=แดง · ไม่ติดลบ=สี in (ฟ้าพาสเทล/teal)
+  const caretHtml = `<span class="stmt-caret" style="display:inline-block;width:12px;color:var(--ink-3);font-size:10px">▶</span>`;
+  const numCells = (net, total, totalBg, drill) =>
+    net.map((v,i)=>`<td onclick="CfpEd.edDrillStmt(${drill(months[i])})" style="text-align:right;cursor:pointer;color:${Math.abs(v)>0.005?stmtClr(v):"var(--ink-3)"}" title="คลิกดูรายการ">${Math.abs(v)>0.005?edFmt(v):"—"}</td>`).join("") +
+    `<td onclick="CfpEd.edDrillStmt(${drill("all")})" style="text-align:right;background:${totalBg};font-weight:700;cursor:pointer;color:${stmtClr(total)}" title="คลิกดูรายการรวมทั้งปี">${edFmt(total)}</td>`;
+  /* ★ แถว = กลุ่มในงบ (BIGDREAM ไม่มีเลขรหัส · POG มีรหัสสีจางหน้าชื่อ) · กลุ่มที่มีหลายหมวด: คลิกชื่อ = คลี่หมวดย่อย (ซ่อนไว้ก่อน — พิมพ์/PDF ก็ซ่อน)
+     แล้วคลิกชื่อหมวดย่อย = คลี่รายการแบบเดิม · กลุ่มหมวดเดียว: คลิกชื่อ = คลี่รายการเลย */
+  const grpRows = (c, act, gid, totalBg) => {
+    const multi = c.subs.length > 1;
+    const label = (c.code ? `<span style="color:var(--ink-3);font-variant-numeric:tabular-nums;margin-right:7px">${esc(c.code)}</span>` : "") + esc(c.name) +
+      (multi ? ` <span style="color:var(--ink-3);font-size:11px;font-weight:400">· ${c.subs.length} หมวด</span>` : "");
+    const click = multi ? `CfpEd.edStmtGrpToggle(this,'${gid}')` : `CfpEd.edStmtToggle(this,null,'${act}',null,${dq(c.key)})`;
+    let h = `<tr><td class="stmt-cat" style="padding-left:16px;color:#0f172a;cursor:pointer" onclick="${click}" title="${multi ? "คลิกดูหมวดย่อยในกลุ่มนี้" : "คลิกเพื่อคลี่รายการ"}">${caretHtml} ${label}</td>` +
+      numCells(c.net, c.total, totalBg, m => `null,'${act}','${m}',null,${dq(c.key)}`) + `</tr>`;
+    if(multi) for(const s of c.subs){
+      h += `<tr class="stmt-sub" data-g="${gid}" style="display:none;background:#fbfcfe;font-size:12px"><td class="stmt-cat" style="padding-left:40px;color:var(--ink-2);cursor:pointer" onclick="CfpEd.edStmtToggle(this,${dq(s.cat)},'${act}',null)" title="คลิกเพื่อคลี่รายการ">${caretHtml} ${esc(s.cat)}</td>` +
+        numCells(s.net, s.total, totalBg, m => `${dq(s.cat)},'${act}','${m}',null`) + `</tr>`;
+    }
+    return h;
+  };
 
   for(const S of M.sections){
     const act = S.act;
@@ -2367,13 +2434,7 @@ function edRenderStmt(){
     const inSub = S.inSub;
     if(S.inRows.length){
       html += `<tr style="background:${C.inBg}"><td colspan="${ncols}" style="font-weight:700;color:${C.inText};padding:6px 12px;font-size:12.5px">เงินสดรับจาก${actShort[act]}</td></tr>`;
-      for(const c of S.inRows){
-        const net = c.net;
-        const total = c.total;
-        html += `<tr><td class="stmt-cat" style="padding-left:16px;color:#0f172a;cursor:pointer" onclick="CfpEd.edStmtToggle(this,${dq(c.cat)},'${act}',null)" title="คลิกเพื่อคลี่รายการ"><span class="stmt-caret" style="display:inline-block;width:12px;color:var(--ink-3);font-size:10px">▶</span> ${esc(c.cat)}</td>` +
-          net.map((v,i)=>`<td onclick="CfpEd.edDrillStmt(${dq(c.cat)},'${act}','${months[i]}',null)" style="text-align:right;cursor:pointer;color:${Math.abs(v)>0.005?stmtClr(v):"var(--ink-3)"}" title="คลิกดูรายการ">${Math.abs(v)>0.005?edFmt(v):"—"}</td>`).join("") +
-          `<td onclick="CfpEd.edDrillStmt(${dq(c.cat)},'${act}','all',null)" style="text-align:right;background:${C.inRowTotalBg};font-weight:700;cursor:pointer;color:${stmtClr(total)}" title="คลิกดูรายการรวมทั้งปี">${edFmt(total)}</td></tr>`;
-      }
+      S.inRows.forEach((c, i) => { html += grpRows(c, act, act + "-in-" + i, C.inRowTotalBg); });
       html += `<tr style="background:${C.inSubBg};font-weight:700"><td style="padding-left:18px;color:${C.inText}">รวมเงินสดรับ</td>` +
         inSub.map((v,i)=>`<td onclick="CfpEd.edDrillStmt(null,'${act}','${months[i]}','in')" style="text-align:right;cursor:pointer;color:${stmtClr(v)}" title="คลิกดูที่มา">${edFmt(v)}</td>`).join("") +
         `<td onclick="CfpEd.edDrillStmt(null,'${act}','all','in')" style="text-align:right;background:${C.inTotalBg};cursor:pointer;color:${stmtClr(sumArr(inSub))}" title="คลิกดูที่มา">${edFmt(sumArr(inSub))}</td></tr>`;
@@ -2383,13 +2444,7 @@ function edRenderStmt(){
     const outSub = S.outSub;
     if(S.outRows.length){
       html += `<tr style="background:${C.outBg}"><td colspan="${ncols}" style="font-weight:700;color:${C.outText};padding:6px 12px;font-size:12.5px">เงินสดจ่ายจาก${actShort[act]}</td></tr>`;
-      for(const c of S.outRows){
-        const net = c.net;
-        const total = c.total;
-        html += `<tr><td class="stmt-cat" style="padding-left:16px;color:#0f172a;cursor:pointer" onclick="CfpEd.edStmtToggle(this,${dq(c.cat)},'${act}',null)" title="คลิกเพื่อคลี่รายการ"><span class="stmt-caret" style="display:inline-block;width:12px;color:var(--ink-3);font-size:10px">▶</span> ${esc(c.cat)}</td>` +
-          net.map((v,i)=>`<td onclick="CfpEd.edDrillStmt(${dq(c.cat)},'${act}','${months[i]}',null)" style="text-align:right;cursor:pointer;color:${Math.abs(v)>0.005?stmtClr(v):"var(--ink-3)"}" title="คลิกดูรายการ">${Math.abs(v)>0.005?edFmt(v):"—"}</td>`).join("") +
-          `<td onclick="CfpEd.edDrillStmt(${dq(c.cat)},'${act}','all',null)" style="text-align:right;background:${C.outRowTotalBg};font-weight:700;cursor:pointer;color:${stmtClr(total)}" title="คลิกดูรายการรวมทั้งปี">${edFmt(total)}</td></tr>`;
-      }
+      S.outRows.forEach((c, i) => { html += grpRows(c, act, act + "-out-" + i, C.outRowTotalBg); });
       html += `<tr style="background:${C.outSubBg};font-weight:700"><td style="padding-left:18px;color:${C.outText}">รวมเงินสดจ่าย</td>` +
         outSub.map((v,i)=>`<td onclick="CfpEd.edDrillStmt(null,'${act}','${months[i]}','out')" style="text-align:right;cursor:pointer;color:${stmtClr(v)}" title="คลิกดูที่มา">${edFmt(v)}</td>`).join("") +
         `<td onclick="CfpEd.edDrillStmt(null,'${act}','all','out')" style="text-align:right;background:${C.outTotalBg};cursor:pointer;color:${stmtClr(sumArr(outSub))}" title="คลิกดูที่มา">${edFmt(sumArr(outSub))}</td></tr>`;
@@ -2446,7 +2501,7 @@ function edExportStmtXlsx(){
       [K.meta(`ช่วงข้อมูล: ${periodTxt} · หน่วย: บาท`)],
       [K.meta(`ไม่รวมเงินโอนระหว่างบัญชี · ตัวเลขติดลบแสดงในวงเล็บ · ส่งออกเมื่อ ${edXlsNow()}`)],
       [],
-      [K.head("หมวด", { h:"left" })].concat(M.months.map(m => K.head(edThaiMonthShort(m)))).concat([K.head("รวม")]),
+      [K.head("กลุ่ม", { h:"left" })].concat(M.months.map(m => K.head(edThaiMonthShort(m)))).concat([K.head("รวม")]),
     ];
     const r0 = cells.length;
     const merges = [0,1,2,3].map(r => ({ s:{ r, c:0 }, e:{ r, c:lastCol } }));
@@ -2495,7 +2550,20 @@ function edExportStmtXlsx(){
 
 /* คลี่/พับรายการของหมวด inline (แบบ Excel) — เรียกจากการคลิก "ชื่อหมวด" ในงบกระแสเงินสด
    (คลิกที่ตัวเลขเดือนยังเปิด popup เหมือนเดิมผ่าน edDrillStmt) */
-function edStmtToggle(tdEl, catName, actKey, dir){
+/* ★ คลี่/พับหมวดย่อยของกลุ่มในงบ (แถว stmt-sub ที่วาดซ่อนไว้ใต้แถวกลุ่ม) · พับ = ปิดรายการที่คลี่ค้างในหมวดย่อยด้วย */
+function edStmtGrpToggle(tdEl, gid){
+  const tr = tdEl.closest("tr"), caret = tdEl.querySelector(".stmt-caret");
+  const open = !!caret && caret.textContent === "▼";
+  let n = tr.nextElementSibling;
+  while(n && ((n.classList.contains("stmt-sub") && n.dataset.g === gid) || n.classList.contains("stmt-detail"))){
+    const nx = n.nextElementSibling;
+    if(n.classList.contains("stmt-detail")){ if(open) n.remove(); }
+    else { n.style.display = open ? "none" : ""; const c = n.querySelector(".stmt-caret"); if(open && c) c.textContent = "▶"; }
+    n = nx;
+  }
+  if(caret) caret.textContent = open ? "▶" : "▼";
+}
+function edStmtToggle(tdEl, catName, actKey, dir, grpKey){
   const tr = tdEl.closest("tr");
   const caret = tdEl.querySelector(".stmt-caret");
   const next = tr.nextElementSibling;
@@ -2507,6 +2575,7 @@ function edStmtToggle(tdEl, catName, actKey, dir){
   const d = edState();
   let txs = d.data.transactions.filter(t => !edIsTransfer(t));   // ★ ตัดโอนระหว่างบัญชี
   if(catName) txs = txs.filter(t => t.category === catName);
+  if(grpKey)  txs = txs.filter(t => edStmtGrpKey(t) === grpKey);
   if(actKey)  txs = txs.filter(t => t.activityKey === actKey);
   if(d.stmtAcct && d.stmtAcct !== "all") txs = txs.filter(t => t.accountKey === d.stmtAcct);
   if(dir === "in")  txs = txs.filter(t => t.in  > 0);
@@ -2546,10 +2615,11 @@ function edStmtToggle(tdEl, catName, actKey, dir){
 
 /* ---------- Drill modals ---------- */
 /* generic drill: filter ตาม cat/act/month/dir แล้วแสดง modal รายการต้นทาง */
-function edDrillStmt(catName, actKey, monthKey, dir){
+function edDrillStmt(catName, actKey, monthKey, dir, grpKey){   // grpKey = แถวกลุ่มในงบ
   const d = edState();
   let txs = d.data.transactions.filter(t => !edIsTransfer(t));  // ★ exclude transfers (drill จาก Statement)
   if(catName) txs = txs.filter(t => t.category === catName);
+  if(grpKey)  txs = txs.filter(t => edStmtGrpKey(t) === grpKey);
   if(actKey)  txs = txs.filter(t => t.activityKey === actKey);
   if(monthKey && monthKey !== "all") txs = txs.filter(t => t.month === monthKey);
   if(d.stmtAcct && d.stmtAcct !== "all") txs = txs.filter(t => t.accountKey === d.stmtAcct);
@@ -2557,6 +2627,7 @@ function edDrillStmt(catName, actKey, monthKey, dir){
   if(dir === "out") txs = txs.filter(t => t.out > 0);
   const parts = [];
   if(catName) parts.push(catName);
+  else if(grpKey) parts.push(edStmtGrpLabel(d.data, grpKey));
   else if(actKey) parts.push(edActivityLabel(actKey));
   if(dir === "in")  parts.push("เงินสดรับ");
   else if(dir === "out") parts.push("เงินสดจ่าย");
@@ -2739,8 +2810,9 @@ function edShowDrillModal(title, txs){
   }
   // ประเภทของบัญชี = ที่ตั้งไว้ (acctTypes) > ค่าเริ่มต้นตามเลขท้าย 4 ตัว > ใช้ได้
   function edUsableTypeOf(a, typeMap) { const m = typeMap || {}; return m[a.name] != null ? m[a.name] : (CFP_ACCT_TYPE_DEF[a.last4] || 'usable'); }
-  // สรุปยอด "ใช้ได้จริง" ของช่วงที่เลือก — บทวิเคราะห์ผู้นำเสนอ (exec_notes.js) ใช้ตัวเลขชุดเดียวกับการ์ด
+  // สรุปยอด "ใช้ได้จริง" ของช่วงที่เลือก — บทวิเคราะห์ผู้นำเสนอ (exec_notes.js) และสไลด์นำเสนอ (cf_deck.js) ใช้ตัวเลขชุดเดียวกับการ์ด
   //   null = ยังไม่มียอดรายบัญชีจากไฟล์ · classified=false = ยังไม่ได้แยกประเภท (ทุกบัญชีนับเป็นใช้ได้)
+  //   types[].accts = รายบัญชีของประเภทนั้น (สไลด์ใช้เปิดดูรายบัญชี) · types[].color = สีประเภทเดียวกับการ์ด
   function edUsableSummary(data, mf) {
     if (!data || data.hasBalances === false) return null;
     const { accts } = edUsableAccounts(data, mf);
@@ -2748,7 +2820,8 @@ function edShowDrillModal(title, txs){
     const tm = (CED.acctTypes && typeof CED.acctTypes === 'object') ? CED.acctTypes : {};
     const types = CFP_ACCT_TYPES.map(t => {
       const list = accts.filter(a => edUsableTypeOf(a, tm) === t.key);
-      return { key: t.key, label: t.label, short: t.short, amount: list.reduce((x, a) => x + a.ending, 0), count: list.length };
+      return { key: t.key, label: t.label, short: t.short, color: t.color, amount: list.reduce((x, a) => x + a.ending, 0), count: list.length,
+        accts: list.map(a => ({ bank: a.bank, no: a.no, nick: a.nick, ending: a.ending })) };
     }).filter(t => t.count > 0);
     const u = types.find(t => t.key === 'usable');
     const total = accts.reduce((x, a) => x + a.ending, 0), usable = u ? u.amount : 0;
@@ -3045,6 +3118,7 @@ body.present-mode .ced .ed-hide-present{display:none!important}
     if (window.exnUnmount) window.exnUnmount(CED.host);
     Object.keys(_edCharts).forEach(edDestroyChart);
     document.querySelectorAll('#edDrillModal').forEach(m => m.remove());
+    if (window.CfDeck && window.CfDeck.isOpen()) window.CfDeck.close(true);   // ออกจากหน้า = ปิดสไลด์นำเสนอที่ค้างอยู่ด้วย
     CED.host = null; CED.target = null; CED.printAll = false;
   }
 
@@ -3079,7 +3153,7 @@ body.present-mode .ced .ed-hide-present{display:none!important}
     }, [bankRows]);
     const edData = useMemo(() => {
       if (!stored || !stored.stm) return null;
-      try { return cfpToEd(stored.stm, fullNoByTail); } catch (e) { console.error('[cfp] แปลงข้อมูลไม่สำเร็จ', e); return null; }
+      try { return cfpToEd(stored.stm, fullNoByTail, stored.summary); } catch (e) { console.error('[cfp] แปลงข้อมูลไม่สำเร็จ', e); return null; }
     }, [stored, fullNoByTail]);
     useEffect(() => {
       if (window.Chart) return;
@@ -3192,9 +3266,11 @@ body.present-mode .ced .ed-hide-present{display:none!important}
   }
 
   window.CashFlowPresentPage = CashFlowPresentPage;
-  window.CfpEd = { edDrillAcct, edDrillActivity, edDrillActivityIO, edDrillCat, edDrillCatAct, edDrillCatMonth, edDrillFinKpi, edDrillOpenClose, edDrillOpenCloseMonth, edDrillStmt, edDrillSummary, edExpSet, edExpSort, edExportFullPDF, edExportStmtXlsx, edExportTxs, edHook, edPrint, edSave, edSetMonth, edSetTab, edState, edStmtAcct, edStmtToggle, edTogglePresent, edToggleStmtTall,
+  window.CfpEd = { edDrillAcct, edDrillActivity, edDrillActivityIO, edDrillCat, edDrillCatAct, edDrillCatMonth, edDrillFinKpi, edDrillOpenClose, edDrillOpenCloseMonth, edDrillStmt, edDrillSummary, edExpSet, edExpSort, edExportFullPDF, edExportStmtXlsx, edExportTxs, edHook, edPrint, edSave, edSetMonth, edSetTab, edState, edStmtAcct, edStmtToggle, edStmtGrpToggle, edTogglePresent, edToggleStmtTall,
     // ↓ ให้ exec_notes.js (โน้ตผู้นำเสนอ) คำนวณจากข้อมูลชุดเดียวกับหน้าจอ
-    edAgg, edScopeMonthKeys, edAnomalyData, edScopeLabel };   // ★ BIGDREAM: ไม่ส่ง edUsableSummary (ไม่มีการ์ดเงินสดใช้ได้จริง → บทวิเคราะห์ใช้เงินสดทั้งก้อน)
+    edAgg, edScopeMonthKeys, edAnomalyData, edScopeLabel,   // ★ BIGDREAM: ไม่ส่ง edUsableSummary (ไม่มีการ์ดเงินสดใช้ได้จริง → บทวิเคราะห์ใช้เงินสดทั้งก้อน)
+    // ↓ ให้ cf_deck.js (สไลด์นำเสนอ) ใช้ตัวเลข/ป้ายชุดเดียวกับหน้าจอ (ไม่มี edUsableSummary → สไลด์ข้ามหน้า "เงินสดใช้ได้จริง")
+    edStmtModel, edPeriodLabel, edThaiMonth, edThaiMonthShort, edCatOfTxs, edIsTransfer, edFmt, ED_COLORS, ED_STMT_ACT_LABEL, ED_STMT_ACT_SHORT, edStmtGrpKey, edStmtGrpLabel };
   /* ★ เปิดตัวอ่าน + ค่าคงที่ให้หน้า #cf_coding เรียกข้ามไฟล์ได้ — หน้านั้นสร้าง AOA
      รูปเดียวกับไฟล์ที่คนอัปมือ แล้วส่งผ่านตัวอ่านชุดนี้ ⇒ ข้อมูลที่ลงเอยเหมือนกัน
      เป๊ะกับการ "ส่งออกแล้วอัปกลับ" โดยไม่ต้องเขียนตัวแปลงซ้ำ (กันสูตรสองชุดเพี้ยนกัน) */
