@@ -239,6 +239,25 @@ function bdArStatusMeta(code) {
 /* Normalize pvVouchers (DATA PV · Payment Voucher) — รายการจ่ายจริงจากบัญชี
  * เอกสารออกแล้ว (มี PL_PV_No) ผูกบัญชีด้วย Bank_AC; ลงการ์ดเป็น outflow ตาม Pmt_Date
  * (รองรับ field จาก bankTransfers เดิมด้วย: paydate/remark) */
+/* "ข้อมูลรายการ" ของ PV = จ่ายค่าอะไร — หมายเหตุใน PV (cc_remark ก่อน แบบหน้า DATA PV / Cash Flow)
+ *   ไม่มีหมายเหตุ → ชื่อโครงการ/แผนกจากช่อง Project_Dpt ("Project : (job) ชื่อ (Ref) (005)" / "Department : (RAD) ชื่อ")
+ *   ผู้ใช้ขอ 2026-12-15 (ทำที่ Water POG ก่อน): กดดูรายการ PV แล้วเห็นแต่เลขเช็ค ไม่รู้ว่าจ่ายค่าอะไร
+ *   ★ เก็บแยกในช่อง desc ไม่ใช่ remark — bdRowCat เอา sub/remark ไปหาคำสำคัญจัดหมวด ห้ามให้ยอดรายหมวดขยับ
+ *   ★ BIGDREAM (2026-12-17 · ยกจาก BIO 666c8e4): PV มาจาก PEAK (peak_import.js) — cc_remark = คำอธิบายรายการของ PEAK
+ *     ไม่มีช่อง Project_Dpt (ส่วนนั้นจึงไม่เคยทำงานที่นี่ — คงไว้ให้โค้ดตรงกับ BIO) */
+function bdPvDesc(t) {
+  if (!t) return '';
+  const s = String(t.cc_remark || t.Remark || t.remark || '').replace(/\s+/g, ' ').trim();
+  if (s) return s;
+  const pd = String(t.Project_Dpt || '').replace(/\s+/g, ' ').trim();
+  const m = pd.match(/^(Project|Department)\s*:\s*(?:\(([^)]*)\)\s*)?(.*?)(?:\s*\([^()]*\))*\s*$/i);
+  if (!m) return '';
+  const dept = /^dep/i.test(m[1]);
+  const name = (m[3] || '').trim() || (m[2] || '').trim();
+  if (!name) return '';
+  return (dept ? 'แผนก ' : 'โครงการ ') + (dept && m[2] && m[3] ? m[2].trim() + ' ' : '') + name;
+}
+
 function bdNormPV(t) {
   return {
     id:      t.id,
@@ -252,6 +271,7 @@ function bdNormPV(t) {
     chqDate: bdToISO(t.Chq_Date),
     bankAc:  t.Bank_AC || '',
     remark:  t.Remark || t.cc_remark || t.remark || '',
+    desc:    bdPvDesc(t),
     raw:     t,
   };
 }
@@ -346,25 +366,26 @@ function bdBuildAccountView(acct, matchedChecks, matchedForecasts, matchedTransf
               && !(p.apNo && countedAP.has(String(p.apNo).trim())))
     .forEach(p => {
       const key = (p.pvNo || p.id || '') + '@' + p.date;
-      const g = pvGroups[key] || (pvGroups[key] = { pvNo: p.pvNo, date: p.date, payee: '', amount: 0, aps: [], chqs: [], raws: [], guess: false });
+      const g = pvGroups[key] || (pvGroups[key] = { pvNo: p.pvNo, date: p.date, payee: '', amount: 0, aps: [], descs: [], raws: [], guess: false });
       if (p.acctGuess) g.guess = true;   // ใบที่เอกสารไม่ระบุบัญชี — ลงบัญชีหลักให้ (ดู bdMainPayAccount)
       g.amount += Math.abs(p.amount);
       if (!g.payee && p.payee) g.payee = p.payee;
       if (p.apNo) g.aps.push(p.apNo);
-      if (p.chqNo && g.chqs.indexOf(p.chqNo) < 0) g.chqs.push(p.chqNo);
+      if (p.desc && g.descs.indexOf(p.desc) < 0) g.descs.push(p.desc);
       g.raws.push(p);
     });
   Object.keys(pvGroups).forEach(key => {
     const g = pvGroups[key];
     // sub: ไม่ใส่คำว่า "PV" นำหน้า — มีป้าย PV + เลขที่ขึ้นต้นด้วย PV อยู่แล้ว (กันคำซ้ำ)
+    //   ไม่ใส่เลขเช็คแล้ว (ผู้ใช้ 2026-12-15) — โชว์ "ข้อมูลรายการ" (desc) แทน · การกันนับซ้ำกับการ์ดเช็คยังใช้ p.chqNo ในตัวกรองด้านบน
     const sub = (g.pvNo || '—')
               + (g.aps.length > 1 ? ' • รวม ' + g.aps.length + ' รายการ' : (g.aps[0] ? ' • ' + g.aps[0] : ''))
-              + (g.chqs.length ? ' • เช็ค ' + g.chqs.join(', ') : '')
               + (g.guess ? ' • เอกสารไม่ระบุบัญชี' : '');
     items.push({
       date: g.date, signed: -Math.abs(g.amount), kind: 'pv', ref: g.pvNo,
       title: g.payee || 'จ่ายตาม PV',
       sub,
+      desc: g.descs.slice(0, 3).join(' / ') + (g.descs.length > 3 ? ' / … (+' + (g.descs.length - 3) + ')' : ''),
       status: 'pv', raw: g.raws.length === 1 ? g.raws[0] : { _pvGroup: true, pvNo: g.pvNo, date: g.date, amount: g.amount, items: g.raws },
       creditor: bdVendorCanon(g.payee || ''),
     });
@@ -859,6 +880,7 @@ function BDItemRow({ it, top, onItemEdit, label, sub, hideTag, indent }) {
             {label != null ? label : it.title}
             {editable && <span style={{ marginLeft:6, fontSize:10, color:'#a5b4fc' }}>✏️</span>}
           </div>
+          {it.desc ? <div style={{ fontSize:11, color:'#475569', lineHeight:1.35, wordBreak:'break-word' }}>{it.desc}</div> : null}
           <div style={{ fontSize:10, color:'#94a3b8' }}>{sub != null ? sub : it.sub}</div>
           {it.remark ? <div style={{ fontSize:10, color:'#64748b', marginTop:1 }}>📝 {it.remark}</div> : null}
         </div>
@@ -2742,7 +2764,9 @@ function BDMainSummary({ views, today, periodStart, periodEnd, periodLabel, peri
   const detRow = (key, e, canMove) => {
     const it   = e.it, dk = bdDocKey(it);
     const name = it.creditor || bdVendorCanon(it.title || '') || it.title || '—';
-    const note = [it.remark, it.sub].filter(Boolean).join(' · ');
+    // ★ desc (ข้อมูลรายการของ PV · 2026-12-17 ยกจาก BIO 666c8e4) ขึ้นก่อน — บรรทัดนี้ขึ้นบรรทัดใหม่ได้อยู่แล้ว
+    //   BIO เพิ่มปุ่ม "⊕ กางทั้งหมด" ด้วย แต่ใบสรุปของ BDH ไม่มีแถวกาง ⇒ ปุ่ม "▾ แบบเต็ม" = เห็นทุกรายการอยู่แล้ว ไม่ต้องมี
+    const note = [it.desc, it.remark, it.sub].filter(Boolean).join(' · ');
     const amt  = Math.abs(it.signed);
     return (
       <tr key={key} style={{ background: '#fff' }}>
